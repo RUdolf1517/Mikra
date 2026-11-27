@@ -1,18 +1,15 @@
 mod config;
 mod monitor;
-mod settings;
 mod speech;
 mod suggest;
 
-use config::{Config, Key, Paths, CTRL, MAX_SUGGESTIONS};
+use config::{Config, Key, Paths};
 use monitor::{Monitor, Status};
-use settings::{Prepared, Settings};
 use speech::{Job, Speech};
 use std::{
     ffi::{c_char, c_int, c_void, CStr, CString},
     process::ExitCode,
-    sync::mpsc::{self, TryRecvError},
-    thread,
+    sync::mpsc::TryRecvError,
 };
 use suggest::{Dictionary, Suggestion};
 
@@ -20,11 +17,7 @@ extern "C" {
     fn ui_run(state: *mut c_void, width: u32, rows: u32, hotkey: u32, modifiers: u32) -> c_int;
     fn ui_rows(items: *const *const c_char, count: usize, selected: usize);
     fn ui_status(text: *const c_char);
-    fn ui_caption(placeholder: *const c_char, hint: *const c_char);
-    fn ui_select_text();
-    fn ui_width(width: u32);
-    fn ui_reserve_hotkey(key: u32, modifiers: u32) -> c_int;
-    fn ui_finish_hotkey(commit: c_int);
+    fn ui_hint(text: *const c_char);
     fn ui_set_text(text: *const c_char, caret: usize);
     fn ui_show();
     fn ui_hide();
@@ -39,7 +32,6 @@ struct Playing {
 }
 
 struct App {
-    paths: Paths,
     config: Config,
     dictionary: Dictionary,
     speech: Speech,
@@ -49,8 +41,6 @@ struct App {
     suggestions: Vec<Suggestion>,
     selected: usize,
     playing: Option<Playing>,
-    settings: Option<Settings>,
-    saving: Option<mpsc::Receiver<Result<Prepared, String>>>,
     monitor: Monitor,
     monitor_status: Status,
     notice: String,
@@ -66,14 +56,6 @@ fn draw_rows<'a>(items: impl Iterator<Item = &'a str>, selected: usize) {
 
 impl App {
     fn update(&mut self, text: &str, caret: usize) {
-        if let Some(settings) = &mut self.settings {
-            if settings.edit(text) {
-                self.saving = None;
-                self.notice("");
-                self.render();
-            }
-            return;
-        }
         if !text.is_char_boundary(caret) || (text == self.text && caret == self.caret) {
             return;
         }
@@ -98,15 +80,10 @@ impl App {
     }
 
     fn render(&self) {
-        if let Some(settings) = &self.settings {
-            let (rows, selected) = settings.rows();
-            draw_rows(rows.iter().map(String::as_str), selected);
-        } else {
-            draw_rows(
-                self.suggestions.iter().map(|row| row.text.as_str()),
-                self.selected,
-            );
-        }
+        draw_rows(
+            self.suggestions.iter().map(|row| row.text.as_str()),
+            self.selected,
+        );
     }
 
     fn notice(&mut self, message: &str) {
@@ -129,143 +106,9 @@ impl App {
         }
     }
 
-    fn caption(&self) {
-        let (placeholder, hint) = if let Some(settings) = &self.settings {
-            let title = format!("Edit {}", settings.key().replace('_', " "));
-            let platform = if cfg!(target_os = "linux") {
-                "
-Set the global shortcut in Plasma."
-            } else {
-                ""
-            };
-            (
-                title,
-                format!(
-                    "Settings · ↑/↓ move · Ctrl+S save · Ctrl+R reset field · Esc cancel{platform}"
-                ),
-            )
-        } else {
-            (
-                "Type text to speak".into(),
-                format!(
-                    "{} settings · {} listen to virtual mic",
-                    self.config.keys[6], self.config.keys[7],
-                ),
-            )
-        };
-        let placeholder = CString::new(placeholder).unwrap();
-        let hint = CString::new(hint).unwrap();
-        unsafe { ui_caption(placeholder.as_ptr(), hint.as_ptr()) };
-    }
-
     fn set_field(&self) {
-        let (value, caret) = if let Some(settings) = &self.settings {
-            (settings.value(), settings.value().len())
-        } else {
-            (self.text.as_str(), self.caret)
-        };
-        let text = CString::new(value).expect("validated text");
-        unsafe { ui_set_text(text.as_ptr(), caret) };
-    }
-
-    fn show_setting(&self) {
-        self.caption();
-        self.set_field();
-        unsafe { ui_select_text() };
-        self.render();
-    }
-
-    fn open_settings(&mut self) {
-        match Settings::open(&self.paths) {
-            Ok(settings) => {
-                self.settings = Some(settings);
-                self.notice("");
-                self.show_setting();
-            }
-            Err(error) => self.notice(&error),
-        }
-    }
-
-    fn close_settings(&mut self, notice: &str) {
-        self.saving = None;
-        self.settings = None;
-        self.caption();
-        self.set_field();
-        self.refresh();
-        self.notice(notice);
-    }
-
-    fn save_settings(&mut self) {
-        if self.saving.is_some() {
-            return;
-        }
-        let contents = match self.settings.as_ref().unwrap().candidate() {
-            Ok(contents) => contents,
-            Err(error) => {
-                self.notice(&error);
-                return;
-            }
-        };
-        let paths = self.paths.clone();
-        let (send, result) = mpsc::channel();
-        match thread::Builder::new()
-            .name("mikra-settings".into())
-            .spawn(move || {
-                let _ = send.send(Prepared::load(&paths, contents));
-            }) {
-            Ok(_) => {
-                self.saving = Some(result);
-                self.notice("Checking settings…");
-            }
-            Err(error) => self.notice(&error.to_string()),
-        }
-    }
-
-    fn poll_settings(&mut self) {
-        let Some(saving) = &self.saving else { return };
-        let result = match saving.try_recv() {
-            Err(TryRecvError::Empty) => return,
-            Err(TryRecvError::Disconnected) => Err("The settings check did not complete.".into()),
-            Ok(result) => result,
-        };
-        self.saving = None;
-        if let Err(error) = result.and_then(|prepared| self.apply_settings(prepared)) {
-            self.notice(&error);
-        }
-    }
-
-    fn apply_settings(&mut self, prepared: Prepared) -> Result<(), String> {
-        let hotkey = prepared.config.hotkey;
-        let hotkey_changed = hotkey != self.config.hotkey;
-        if hotkey_changed {
-            let error = unsafe { ui_reserve_hotkey(hotkey.code, hotkey.mods) };
-            if error != 0 {
-                return Err(format!(
-                    "Global shortcut {hotkey} is unavailable. Choose another shortcut."
-                ));
-            }
-        }
-        let saved = self
-            .settings
-            .as_ref()
-            .unwrap()
-            .persist(&self.paths, &prepared.contents);
-        if hotkey_changed {
-            unsafe { ui_finish_hotkey(i32::from(saved.is_ok())) };
-        }
-        saved?;
-        let reroute = self.monitor_status.active() && self.config.device != prepared.config.device;
-        self.config = prepared.config;
-        self.dictionary = prepared.dictionary;
-        self.speech = prepared.speech;
-        if reroute {
-            self.monitor.stop();
-            self.monitor_status = self.monitor.start(&self.config);
-        }
-        unsafe { ui_width(self.config.width) };
-        self.selected = 0;
-        self.close_settings("Settings saved");
-        Ok(())
+        let text = CString::new(self.text.as_str()).expect("validated text");
+        unsafe { ui_set_text(text.as_ptr(), self.caret) };
     }
 
     fn toggle_monitor(&mut self) {
@@ -320,7 +163,6 @@ Set the global shortcut in Plasma."
     }
 
     fn poll(&mut self) {
-        self.poll_settings();
         if self.monitor_status.active() {
             if let Some(next) = self
                 .monitor
@@ -348,9 +190,7 @@ Set the global shortcut in Plasma."
                     self.text.clear();
                     self.caret = 0;
                     self.selected = 0;
-                    if self.settings.is_none() {
-                        self.set_field();
-                    }
+                    self.set_field();
                     self.refresh();
                 }
             }
@@ -365,7 +205,8 @@ Set the global shortcut in Plasma."
 #[no_mangle]
 extern "C" fn mikra_ready(state: *mut App) {
     let state = unsafe { &mut *state };
-    state.caption();
+    let hint = CString::new(format!("{} listen to virtual mic", state.config.keys[6])).unwrap();
+    unsafe { ui_hint(hint.as_ptr()) };
     state.refresh();
     if state.config.monitor_on_start {
         state.toggle_monitor();
@@ -385,24 +226,6 @@ extern "C" fn mikra_change(state: *mut App, text: *const c_char, caret: usize) {
 extern "C" fn mikra_key(state: *mut App, code: u32, mods: u32) -> c_int {
     let state = unsafe { &mut *state };
     let key = Key { code, mods };
-    if let Some(settings) = &mut state.settings {
-        match (key.code, key.mods) {
-            (0xff52 | 0xff54 | 0xff0d, 0) => {
-                settings.step(key.code != 0xff52);
-                state.show_setting();
-            }
-            (0xff1b, 0) => state.close_settings(""),
-            (115, CTRL) => state.save_settings(),
-            (114, CTRL) => {
-                settings.reset();
-                state.saving = None;
-                state.notice("");
-                state.show_setting();
-            }
-            _ => return 0,
-        }
-        return 1;
-    }
     let Some(action) = state.config.keys.iter().position(|&binding| binding == key) else {
         return 0;
     };
@@ -419,8 +242,7 @@ extern "C" fn mikra_key(state: *mut App, code: u32, mods: u32) -> c_int {
         3 => state.submit(),
         4 => unsafe { ui_hide() },
         5 => unsafe { ui_quit() },
-        6 => state.open_settings(),
-        7 => state.toggle_monitor(),
+        6 => state.toggle_monitor(),
         _ => unreachable!(),
     }
     1
@@ -465,7 +287,6 @@ fn run() -> Result<(), String> {
         return speech.check();
     }
     let mut app = App {
-        paths,
         config,
         dictionary,
         speech,
@@ -475,8 +296,6 @@ fn run() -> Result<(), String> {
         suggestions: Vec::new(),
         selected: 0,
         playing: None,
-        settings: None,
-        saving: None,
         monitor: Monitor::new(),
         monitor_status: Status::Off,
         notice: String::new(),
@@ -485,7 +304,7 @@ fn run() -> Result<(), String> {
         ui_run(
             std::ptr::from_mut(&mut app).cast(),
             app.config.width,
-            MAX_SUGGESTIONS as u32,
+            app.config.suggestions as u32,
             app.config.hotkey.code,
             app.config.hotkey.mods,
         )

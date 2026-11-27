@@ -55,29 +55,8 @@ void ui_status(const char *text) {
     gtk_widget_set_visible(GTK_WIDGET(status_label), *text != '\0');
 }
 
-void ui_caption(const char *placeholder, const char *hint) {
-    gtk_entry_set_placeholder_text(field, placeholder);
-    gtk_label_set_text(hint_label, hint);
-}
-
-void ui_select_text(void) {
-    updating = TRUE;
-    gtk_editable_select_region(GTK_EDITABLE(field), 0, -1);
-    updating = FALSE;
-}
-
-void ui_width(unsigned width) {
-    gtk_window_set_default_size(window, (int)width, -1);
-}
-
-int ui_reserve_hotkey(unsigned key, unsigned modifiers) {
-    (void)key;
-    (void)modifiers;
-    return 0;
-}
-
-void ui_finish_hotkey(int commit) {
-    (void)commit;
+void ui_hint(const char *text) {
+    gtk_label_set_text(hint_label, text);
 }
 
 void ui_set_text(const char *text, size_t caret) {

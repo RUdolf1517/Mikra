@@ -48,16 +48,17 @@ Run `~/.local/bin/mikra check` to validate the paths, voices, and audio target. 
 | Enter | Speak the current text |
 | Escape | Hide and keep the draft |
 | Ctrl+Q | Exit Mikra |
-| F2 | Open settings |
 | F3 | Toggle virtual microphone monitoring |
 
 The panel closes when speech starts. A new submission interrupts the previous one. An audio error reopens the panel and preserves the draft.
 
-On Mac keyboards with media keys, use `Fn+F2` and `Fn+F3` to send F2 and F3.
+On Mac keyboards with media keys, use `Fn+F3` to toggle monitoring.
 
-Mikra displays three suggestions by default. Choose a count from 3 to 9 in settings. Prefix matches take priority, followed by close matches for a single typo. Mikra fills any remaining slots with punctuation variants of the draft or ready-to-use phrases.
+Mikra displays three suggestions by default. Set `suggestions` to a number from 3 to 9 in the config. Prefix matches take priority, followed by close matches for a single typo. Mikra fills any remaining slots with punctuation variants of the draft or ready-to-use phrases.
 
-In settings, use ↑ and ↓ to select a field and type to edit. `Ctrl+S` validates and saves changes, `Ctrl+R` resets the selected field and `Esc` discards unsaved changes. Fedora's global shortcut is managed in Plasma. Manual edits to `$XDG_CONFIG_HOME/mikra/config.conf` (default `~/.config/mikra/config.conf`) apply on restart or after reopening and saving settings. The [example configuration](packaging/config.conf) lists every option. Relative dictionary and phrase paths are resolved next to the config. Dictionary and phrase files contain one UTF-8 entry per line.
+Edit `$XDG_CONFIG_HOME/mikra/config.conf` (default `~/.config/mikra/config.conf`) and restart Mikra to apply changes. Copy the [example configuration](packaging/config.conf) there if needed. Fedora's global shortcut is managed in Plasma. Relative dictionary and phrase paths are resolved next to the config. Dictionary and phrase files contain one UTF-8 entry per line.
+
+Mikra defaults to male voices. On macOS, download **Yuri** for Russian in [Accessibility → Read & Speak](https://support.apple.com/guide/mac-help/mchlp2290/mac) if needed. For English, Mikra prefers **Daniel**. On Fedora, it uses the eSpeak NG male variant `m3`. Set `voice_ru` and `voice_en` in the config to select a specific installed voice.
 
 **Monitoring.** Press `F3` to hear the virtual microphone through your current system playback device. On macOS, allow microphone access when prompted. On Fedora, monitoring uses `Mikra Microphone` and requires the `mikra_sink` audio target. Choose headphones or speakers as the system output. Monitoring is off at launch unless you set `monitor_on_start = true`.
 

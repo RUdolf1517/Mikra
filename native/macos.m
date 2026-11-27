@@ -16,8 +16,6 @@ static NSTextField *field;
 static NSTextField *status_label;
 static NSTextField *hint_label;
 static EventHotKeyRef live_hotkey;
-static EventHotKeyRef reserved_hotkey;
-static UInt32 live_hotkey_id = 1;
 static NSMutableArray<NSTextField *> *labels;
 static NSStackView *stack;
 static BOOL updating;
@@ -83,15 +81,9 @@ void ui_status(const char *text) {
     fit_panel();
 }
 
-void ui_caption(const char *placeholder, const char *hint) {
-    field.placeholderString = [NSString stringWithUTF8String:placeholder];
-    hint_label.stringValue = [NSString stringWithUTF8String:hint];
+void ui_hint(const char *text) {
+    hint_label.stringValue = [NSString stringWithUTF8String:text];
     fit_panel();
-}
-
-void ui_select_text(void) {
-    NSTextView *editor = (NSTextView *)field.currentEditor;
-    editor.selectedRange = NSMakeRange(0, editor.string.length);
 }
 
 void ui_set_text(const char *text, size_t caret) {
@@ -114,17 +106,6 @@ static NSScreen *current_screen(void) {
     }
     return NSScreen.mainScreen;
 }
-
-void ui_width(unsigned width) {
-    CGFloat max_width = NSWidth(current_screen().visibleFrame) - 32;
-    CGFloat adjusted = max_width > 100 ? MIN(width, max_width) : width;
-    NSRect frame = panel.frame;
-    frame.origin.x += (frame.size.width - adjusted) / 2;
-    frame.size.width = adjusted;
-    [panel setFrame:frame display:panel.isVisible];
-    fit_panel();
-}
-
 
 void ui_show(void) {
     if (panel.isVisible && panel.isKeyWindow) return;
@@ -166,29 +147,13 @@ static OSStatus register_shortcut(unsigned key, unsigned modifiers, UInt32 ident
                                GetApplicationEventTarget(), 0, reference);
 }
 
-int ui_reserve_hotkey(unsigned key, unsigned modifiers) {
-    return (int)register_shortcut(key, modifiers, 3 - live_hotkey_id, &reserved_hotkey);
-}
-
-void ui_finish_hotkey(int commit) {
-    if (!reserved_hotkey) return;
-    if (commit) {
-        UnregisterEventHotKey(live_hotkey);
-        live_hotkey = reserved_hotkey;
-        live_hotkey_id = 3 - live_hotkey_id;
-    } else {
-        UnregisterEventHotKey(reserved_hotkey);
-    }
-    reserved_hotkey = NULL;
-}
-
 static OSStatus hotkey_handler(EventHandlerCallRef next, EventRef event, void *context) {
     (void)next;
     (void)context;
     EventHotKeyID identifier;
     if (GetEventParameter(event, kEventParamDirectObject, typeEventHotKeyID, NULL,
                           sizeof(identifier), NULL, &identifier) != noErr ||
-        identifier.signature != 0x4d696b72 || identifier.id != live_hotkey_id) return eventNotHandledErr;
+        identifier.signature != 0x4d696b72 || identifier.id != 1) return eventNotHandledErr;
     if (panel.isVisible && panel.isKeyWindow) {
         sync_editor();
         ui_hide();
@@ -286,7 +251,7 @@ int ui_run(void *state, unsigned width, unsigned rows, unsigned hotkey, unsigned
         EventHandlerRef handler = NULL;
         EventTypeSpec type = {kEventClassKeyboard, kEventHotKeyReleased};
         OSStatus result = InstallApplicationEventHandler(hotkey_handler, 1, &type, NULL, &handler);
-        if (result == noErr) result = register_shortcut(hotkey, modifiers, live_hotkey_id, &live_hotkey);
+        if (result == noErr) result = register_shortcut(hotkey, modifiers, 1, &live_hotkey);
         if (result != noErr) {
             fprintf(stderr, "Mikra: could not register the global shortcut (%d). Choose a different hotkey.\n", (int)result);
             if (handler) RemoveEventHandler(handler);

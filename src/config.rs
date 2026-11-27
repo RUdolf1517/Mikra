@@ -9,7 +9,6 @@ pub const ALT: u32 = 4;
 pub const SUPER: u32 = 8;
 pub const MIN_SUGGESTIONS: usize = 3;
 pub const MAX_SUGGESTIONS: usize = 9;
-pub const EXAMPLE: &str = include_str!("../packaging/config.conf");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Key {
@@ -113,7 +112,7 @@ pub enum Language {
 
 pub struct Config {
     pub hotkey: Key,
-    pub keys: [Key; 8],
+    pub keys: [Key; 7],
     pub monitor_on_start: bool,
     pub width: u32,
     pub suggestions: usize,
@@ -127,7 +126,6 @@ pub struct Config {
     pub device: String,
 }
 
-#[derive(Clone)]
 pub struct Paths {
     pub config: PathBuf,
     pub data: PathBuf,
@@ -175,7 +173,7 @@ impl Config {
     pub fn parse(paths: &Paths, contents: &str) -> Result<Self, String> {
         let mut config = Self {
             hotkey: Key::parse("Ctrl+Alt+Space").unwrap(),
-            keys: ["Up", "Down", "Tab", "Enter", "Escape", "Ctrl+Q", "F2", "F3"]
+            keys: ["Up", "Down", "Tab", "Enter", "Escape", "Ctrl+Q", "F3"]
                 .map(|key| Key::parse(key).unwrap()),
             monitor_on_start: false,
             width: 580,
@@ -229,8 +227,8 @@ impl Config {
                 "speak" => config.keys[3] = binding()?,
                 "close" => config.keys[4] = binding()?,
                 "quit" => config.keys[5] = binding()?,
-                "settings" => config.keys[6] = binding()?,
-                "monitor" => config.keys[7] = binding()?,
+                "settings" => {} // Legacy GUI shortcut in v0.2.0 configs.
+                "monitor" => config.keys[6] = binding()?,
                 "monitor_on_start" => {
                     config.monitor_on_start = match value {
                         "true" => true,
@@ -287,7 +285,11 @@ mod tests {
             config: "/config/mikra/config.conf".into(),
             data: "/share/mikra".into(),
         };
-        let config = Config::parse(&paths, "phrases = custom.txt\naccept = Alt+1").unwrap();
+        let config = Config::parse(
+            &paths,
+            "phrases = custom.txt\naccept = Alt+1\nsettings = F3",
+        )
+        .unwrap();
         assert_eq!(config.phrases, Path::new("/config/mikra/custom.txt"));
         assert_eq!(
             config.keys[2],

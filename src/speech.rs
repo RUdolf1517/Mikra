@@ -137,15 +137,7 @@ impl Speech {
         }
     }
 
-    pub fn validate(&self) -> Result<(), String> {
-        self.audio_check(false)
-    }
-
     pub fn check(&self) -> Result<(), String> {
-        self.audio_check(true)
-    }
-
-    fn audio_check(&self, verbose: bool) -> Result<(), String> {
         let device = self.target()?;
         for russian in [true, false] {
             if matches!(
@@ -160,16 +152,12 @@ impl Speech {
                 Command::new("espeak-ng").args(["-v", &voice, "-q", "Mikra"]),
                 "eSpeak NG voice",
             )?;
-            if verbose {
-                println!(
-                    "{} voice: {voice}",
-                    if russian { "Russian" } else { "English" }
-                );
-            }
+            println!(
+                "{} voice: {voice}",
+                if russian { "Russian" } else { "English" }
+            );
         }
-        if verbose {
-            println!("Audio target: {} ({device})", self.device);
-        }
+        println!("Audio target: {} ({device})", self.device);
         Ok(())
     }
 
@@ -198,6 +186,36 @@ impl Speech {
 }
 
 #[cfg(target_os = "macos")]
+fn select_macos_voice<'list>(
+    voices: &'list str,
+    requested: &str,
+    russian: bool,
+) -> Option<&'list str> {
+    let available = voices.lines().filter_map(|line| {
+        let (fields, _) = line.split_once('#')?;
+        let (name, locale) = fields.trim().rsplit_once(char::is_whitespace)?;
+        Some((name.trim_end(), locale))
+    });
+    if !requested.is_empty() {
+        return available
+            .filter_map(|(name, _)| (name == requested).then_some(name))
+            .next();
+    }
+
+    let (prefix, preferred): (&str, &[&str]) = if russian {
+        ("ru_", &["Yuri"])
+    } else {
+        ("en_", &["Daniel", "Alex", "Tom", "Oliver", "Lee", "Fred"])
+    };
+    preferred.iter().find_map(|wanted| {
+        available.clone().find_map(|(name, locale)| {
+            let base = name.split_once(" (").map_or(name, |(base, _)| base);
+            (locale.starts_with(prefix) && base == *wanted).then_some(name)
+        })
+    })
+}
+
+#[cfg(target_os = "macos")]
 impl Speech {
     fn target(&self) -> Result<String, String> {
         let output = captured(
@@ -223,36 +241,21 @@ impl Speech {
 
     fn voice(&self, russian: bool) -> Result<String, String> {
         let requested = if russian { &self.ru } else { &self.en };
-        let prefix = if russian { "ru_" } else { "en_" };
-        let preferred = if russian { "Milena" } else { "Samantha" };
         let voices = captured(
             Command::new("/usr/bin/say").args(["-v", "?"]),
             "macOS voices",
         )?;
-        let mut fallback = None;
-        for line in voices.lines() {
-            let Some((fields, _)) = line.split_once('#') else {
-                continue;
-            };
-            let Some((name, locale)) = fields.trim().rsplit_once(char::is_whitespace) else {
-                continue;
-            };
-            let name = name.trim_end();
-            if name == requested
-                || (requested.is_empty() && name == preferred && locale.starts_with(prefix))
-            {
-                return Ok(name.to_owned());
-            }
-            if requested.is_empty() && locale.starts_with(prefix) && fallback.is_none() {
-                fallback = Some(name.to_owned());
-            }
-        }
-        fallback.ok_or_else(|| {
-            format!(
-                "No installed macOS voice for {} ({requested:?})",
-                if russian { "Russian" } else { "English" }
-            )
-        })
+        select_macos_voice(&voices, requested, russian)
+            .map(str::to_owned)
+            .ok_or_else(|| {
+                if !requested.is_empty() {
+                    format!("macOS voice {requested:?} is not installed.")
+                } else if russian {
+                    "Install the Russian voice Yuri in System Settings → Accessibility → Read & Speak.".into()
+                } else {
+                    "Install a male English voice such as Daniel in System Settings → Accessibility → Read & Speak.".into()
+                }
+            })
     }
 
     fn play(&self, text: &str, cancel: &AtomicBool) -> Result<(), String> {
@@ -319,9 +322,9 @@ impl Speech {
 
     fn voice(&self, russian: bool) -> Result<String, String> {
         let (requested, default) = if russian {
-            (&self.ru, "ru")
+            (&self.ru, "ru+m3")
         } else {
-            (&self.en, "en-us")
+            (&self.en, "en-us+m3")
         };
         Ok(if requested.is_empty() {
             default.to_owned()
@@ -394,6 +397,20 @@ impl Speech {
 mod tests {
     use super::*;
     use crate::config::Paths;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn defaults_to_male_voices_only() {
+        let voices = "Milena ru_RU # Sample\nSamantha en_US # Sample\nDaniel en_GB # Sample";
+        assert_eq!(select_macos_voice(voices, "", true), None);
+        assert_eq!(select_macos_voice(voices, "", false), Some("Daniel"));
+        assert_eq!(select_macos_voice(voices, "Milena", true), Some("Milena"));
+        let russian = "Yuri (Enhanced) ru_RU # Sample";
+        assert_eq!(
+            select_macos_voice(russian, "", true),
+            Some("Yuri (Enhanced)")
+        );
+    }
 
     #[test]
     #[ignore = "requires the platform virtual microphone"]
