@@ -445,6 +445,10 @@ fn run() -> Result<(), String> {
     match mode.as_deref() {
         None | Some("check") => {}
         Some("toggle") if cfg!(target_os = "linux") => {}
+        Some("--version" | "-V") => {
+            println!("mikra {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
         Some("--help" | "-h") => {
             println!("{usage}");
             return Ok(());
