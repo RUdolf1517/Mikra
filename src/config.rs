@@ -114,6 +114,7 @@ pub struct Config {
     pub hotkey: Key,
     pub keys: [Key; 7],
     pub monitor_on_start: bool,
+    pub update_interval_hours: u32,
     pub width: u32,
     pub suggestions: usize,
     pub ru: PathBuf,
@@ -181,6 +182,7 @@ impl Config {
             keys: ["Up", "Down", "Tab", "Enter", "Escape", "Ctrl+Q", "F3"]
                 .map(|key| Key::parse(key).unwrap()),
             monitor_on_start: false,
+            update_interval_hours: 0,
             width: 580,
             suggestions: MIN_SUGGESTIONS,
             ru: paths.data.join("ru.txt"),
@@ -274,6 +276,7 @@ impl Config {
                     };
                 }
                 "rate" => config.rate = number(80, 450)?,
+                "update_interval_hours" => config.update_interval_hours = number(0, 168)?,
                 "voice_ru" => config.voice_ru = value.into(),
                 "voice_en" => config.voice_en = value.into(),
                 "audio_device" if value.is_empty() => {}

@@ -2,6 +2,7 @@ mod config;
 mod monitor;
 mod speech;
 mod suggest;
+mod updates;
 
 use config::{Config, Key, Paths};
 use monitor::{Monitor, Status};
@@ -44,6 +45,7 @@ struct App {
     monitor: Monitor,
     monitor_status: Status,
     notice: String,
+    updates: updates::Checker,
 }
 
 fn draw_rows<'a>(items: impl Iterator<Item = &'a str>, selected: usize) {
@@ -105,7 +107,13 @@ impl App {
             }
             preview
         });
+        let update = if self.text.is_empty() && self.playing.is_none() {
+            self.updates.notice.as_str()
+        } else {
+            ""
+        };
         let combined = [
+            update,
             self.notice.as_str(),
             audio,
             preview.as_deref().unwrap_or(""),
@@ -182,6 +190,9 @@ impl App {
     }
 
     fn poll(&mut self) {
+        if self.updates.poll() {
+            self.render_status();
+        }
         if self.monitor_status.active() {
             if let Some(next) = self
                 .monitor
@@ -274,12 +285,19 @@ extern "C" fn mikra_tick(state: *mut App) {
 
 fn run() -> Result<(), String> {
     let usage = if cfg!(target_os = "linux") {
-        "Usage: mikra [toggle | check]"
+        "Usage: mikra [toggle | check | updates [open | later | skip]]"
     } else {
-        "Usage: mikra [check]"
+        "Usage: mikra [check | updates [open | later | skip]]"
     };
     let mut args = std::env::args().skip(1);
     let mode = args.next();
+    if mode.as_deref() == Some("updates") {
+        let action = args.next();
+        if args.next().is_some() {
+            return Err(usage.into());
+        }
+        return updates::command(&Paths::resolve()?.config, action.as_deref());
+    }
     if args.next().is_some() {
         return Err(usage.into());
     }
@@ -305,7 +323,9 @@ fn run() -> Result<(), String> {
         println!("Data directory: {}", paths.data.display());
         return speech.check();
     }
+    let updates = updates::Checker::new(paths.config, config.update_interval_hours);
     let mut app = App {
+        updates,
         config,
         dictionary,
         speech,
