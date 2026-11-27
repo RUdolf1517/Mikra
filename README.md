@@ -48,9 +48,17 @@ Run `~/.local/bin/mikra check` to validate the paths, voices, and audio target. 
 | Enter | Speak the current text |
 | Escape | Hide and keep the draft |
 | Ctrl+Q | Exit Mikra |
+| F2 | Open settings |
+| F3 | Toggle virtual microphone monitoring |
 
 The panel closes when speech starts. A new submission interrupts the previous one. An audio error reopens the panel and preserves the draft.
 
-Edit `$XDG_CONFIG_HOME/mikra/config.conf` (default `~/.config/mikra/config.conf`) and restart Mikra to apply changes. The [example configuration](packaging/config.conf) lists every option. On Fedora set the global shortcut in Plasma and the other shortcuts in this file. Relative dictionary and phrase paths are resolved next to the config. Dictionary files have one word per UTF-8 line, in preferred order. Phrase files have one phrase per line.
+On Mac keyboards with media keys, use `Fn+F2` and `Fn+F3` to send F2 and F3.
+
+Mikra displays three suggestions by default. Choose a count from 3 to 9 in settings. Prefix matches take priority, followed by close matches for a single typo. Mikra fills any remaining slots with punctuation variants of the draft or ready-to-use phrases.
+
+In settings, use ↑ and ↓ to select a field and type to edit. `Ctrl+S` validates and saves changes, `Ctrl+R` resets the selected field and `Esc` discards unsaved changes. Fedora's global shortcut is managed in Plasma. Manual edits to `$XDG_CONFIG_HOME/mikra/config.conf` (default `~/.config/mikra/config.conf`) apply on restart or after reopening and saving settings. The [example configuration](packaging/config.conf) lists every option. Relative dictionary and phrase paths are resolved next to the config. Dictionary and phrase files contain one UTF-8 entry per line.
+
+**Monitoring.** Press `F3` to hear the virtual microphone through your current system playback device. On macOS, allow microphone access when prompted. On Fedora, monitoring uses `Mikra Microphone` and requires the `mikra_sink` audio target. Choose headphones or speakers as the system output. Monitoring is off at launch unless you set `monitor_on_start = true`.
 
 For a size check, run `wc -c < target/release/mikra`. Installed speech engines, UI libraries, drivers and [dictionaries](data/ATTRIBUTION.md) are separate from the executable.

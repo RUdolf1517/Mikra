@@ -3,8 +3,18 @@ fn main() {
     let mut build = cc::Build::new();
     match std::env::var("CARGO_CFG_TARGET_OS").unwrap().as_str() {
         "macos" => {
-            build.file("native/macos.m").flag("-fobjc-arc");
-            for framework in ["AppKit", "Carbon"] {
+            build
+                .files(["native/macos.m", "native/macos-monitor.m"])
+                .flag("-fobjc-arc");
+            let root = std::env::var("CARGO_MANIFEST_DIR").unwrap();
+            println!("cargo:rustc-link-arg=-Wl,-sectcreate,__TEXT,__info_plist,{root}/native/macos-info.plist");
+            for framework in [
+                "AppKit",
+                "Carbon",
+                "AVFoundation",
+                "AudioToolbox",
+                "CoreAudio",
+            ] {
                 println!("cargo:rustc-link-lib=framework={framework}");
             }
             build.compile("mikra_ui");

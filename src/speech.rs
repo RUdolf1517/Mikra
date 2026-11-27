@@ -40,7 +40,7 @@ impl Drop for Job {
     }
 }
 
-fn captured(command: &mut Command, label: &str) -> Result<String, String> {
+pub(crate) fn captured(command: &mut Command, label: &str) -> Result<String, String> {
     let output = command
         .output()
         .map_err(|error| format!("{label}: {error}"))?;
@@ -137,7 +137,15 @@ impl Speech {
         }
     }
 
+    pub fn validate(&self) -> Result<(), String> {
+        self.audio_check(false)
+    }
+
     pub fn check(&self) -> Result<(), String> {
+        self.audio_check(true)
+    }
+
+    fn audio_check(&self, verbose: bool) -> Result<(), String> {
         let device = self.target()?;
         for russian in [true, false] {
             if matches!(
@@ -152,12 +160,16 @@ impl Speech {
                 Command::new("espeak-ng").args(["-v", &voice, "-q", "Mikra"]),
                 "eSpeak NG voice",
             )?;
-            println!(
-                "{} voice: {voice}",
-                if russian { "Russian" } else { "English" }
-            );
+            if verbose {
+                println!(
+                    "{} voice: {voice}",
+                    if russian { "Russian" } else { "English" }
+                );
+            }
         }
-        println!("Audio target: {} ({device})", self.device);
+        if verbose {
+            println!("Audio target: {} ({device})", self.device);
+        }
         Ok(())
     }
 

@@ -7,6 +7,9 @@ pub const SHIFT: u32 = 1;
 pub const CTRL: u32 = 2;
 pub const ALT: u32 = 4;
 pub const SUPER: u32 = 8;
+pub const MIN_SUGGESTIONS: usize = 3;
+pub const MAX_SUGGESTIONS: usize = 9;
+pub const EXAMPLE: &str = include_str!("../packaging/config.conf");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Key {
@@ -67,6 +70,40 @@ impl Key {
     }
 }
 
+impl std::fmt::Display for Key {
+    fn fmt(&self, output: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        for (bit, name) in [
+            (CTRL, "Ctrl"),
+            (ALT, "Alt"),
+            (SHIFT, "Shift"),
+            (SUPER, "Super"),
+        ] {
+            if self.mods & bit != 0 {
+                write!(output, "{name}+")?;
+            }
+        }
+        let name = match self.code {
+            32 => "Space",
+            0xff52 => "Up",
+            0xff54 => "Down",
+            0xff51 => "Left",
+            0xff53 => "Right",
+            0xff09 => "Tab",
+            0xff0d => "Enter",
+            0xff1b => "Escape",
+            0xff08 => "Backspace",
+            0xffff => "Delete",
+            0xff50 => "Home",
+            0xff57 => "End",
+            0xff55 => "PageUp",
+            0xff56 => "PageDown",
+            0xffbe..=0xffc9 => return write!(output, "F{}", self.code - 0xffbd),
+            key => return write!(output, "{}", (key as u8 as char).to_ascii_uppercase()),
+        };
+        output.write_str(name)
+    }
+}
+
 #[derive(Clone, Copy)]
 pub enum Language {
     Auto,
@@ -76,7 +113,8 @@ pub enum Language {
 
 pub struct Config {
     pub hotkey: Key,
-    pub keys: [Key; 6],
+    pub keys: [Key; 8],
+    pub monitor_on_start: bool,
     pub width: u32,
     pub suggestions: usize,
     pub ru: PathBuf,
@@ -89,12 +127,21 @@ pub struct Config {
     pub device: String,
 }
 
+#[derive(Clone)]
 pub struct Paths {
     pub config: PathBuf,
     pub data: PathBuf,
 }
 
 impl Paths {
+    pub fn read(&self) -> Result<String, String> {
+        match fs::read_to_string(&self.config) {
+            Ok(contents) => Ok(contents),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(String::new()),
+            Err(error) => Err(format!("{}: {error}", self.config.display())),
+        }
+    }
+
     pub fn resolve() -> Result<Self, String> {
         let home = env::var_os("HOME").ok_or("HOME is unset")?;
         let config_home = env::var_os("XDG_CONFIG_HOME")
@@ -122,21 +169,17 @@ impl Paths {
 
 impl Config {
     pub fn load(paths: &Paths) -> Result<Self, String> {
-        let contents = match fs::read_to_string(&paths.config) {
-            Ok(contents) => contents,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
-            Err(error) => return Err(format!("{}: {error}", paths.config.display())),
-        };
-        Self::parse(paths, &contents)
+        Self::parse(paths, &paths.read()?)
     }
 
-    fn parse(paths: &Paths, contents: &str) -> Result<Self, String> {
+    pub fn parse(paths: &Paths, contents: &str) -> Result<Self, String> {
         let mut config = Self {
             hotkey: Key::parse("Ctrl+Alt+Space").unwrap(),
-            keys: ["Up", "Down", "Tab", "Enter", "Escape", "Ctrl+Q"]
+            keys: ["Up", "Down", "Tab", "Enter", "Escape", "Ctrl+Q", "F2", "F3"]
                 .map(|key| Key::parse(key).unwrap()),
+            monitor_on_start: false,
             width: 580,
-            suggestions: 5,
+            suggestions: MIN_SUGGESTIONS,
             ru: paths.data.join("ru.txt"),
             en: paths.data.join("en.txt"),
             phrases: paths.data.join("phrases.txt"),
@@ -186,8 +229,20 @@ impl Config {
                 "speak" => config.keys[3] = binding()?,
                 "close" => config.keys[4] = binding()?,
                 "quit" => config.keys[5] = binding()?,
+                "settings" => config.keys[6] = binding()?,
+                "monitor" => config.keys[7] = binding()?,
+                "monitor_on_start" => {
+                    config.monitor_on_start = match value {
+                        "true" => true,
+                        "false" => false,
+                        _ => return Err(error("monitor_on_start must be true or false")),
+                    };
+                }
                 "width" => config.width = number(280, 1200)?,
-                "suggestions" => config.suggestions = number(1, 9)? as usize,
+                "suggestions" => {
+                    config.suggestions =
+                        (number(1, MAX_SUGGESTIONS as u32)? as usize).max(MIN_SUGGESTIONS)
+                }
                 "dictionary_ru" | "dictionary_en" | "phrases" if value.is_empty() => {}
                 "dictionary_ru" => config.ru = path(),
                 "dictionary_en" => config.en = path(),

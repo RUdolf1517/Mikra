@@ -28,15 +28,29 @@ jobs:
         run: |
           bytes=$(wc -c < target/release/mikra)
           echo "Mikra release binary — $bytes bytes" | tee -a "$GITHUB_STEP_SUMMARY"
-      - name: Record both voices from the PipeWire microphone
+      - name: Record virtual microphone and monitor output
         if: runner.os == 'Linux'
         run: |
           export XDG_RUNTIME_DIR="$RUNNER_TEMP/mikra-runtime"
           export XDG_CONFIG_HOME="$RUNNER_TEMP/mikra-config"
+          export XDG_STATE_HOME="$RUNNER_TEMP/mikra-state"
           mkdir -m 700 -p "$XDG_RUNTIME_DIR/pulse"
           chmod 700 "$XDG_RUNTIME_DIR"
           mkdir -p "$XDG_CONFIG_HOME/pipewire/pipewire.conf.d"
           cp packaging/mikra.pipewire.conf "$XDG_CONFIG_HOME/pipewire/pipewire.conf.d/"
+          cat > "$XDG_CONFIG_HOME/pipewire/pipewire.conf.d/99-test-output.conf" <<'PW'
+          context.objects = [
+            { factory = adapter
+              args = {
+                factory.name = support.null-audio-sink
+                node.name = mikra_monitor_test
+                media.class = "Audio/Sink"
+                audio.position = [ FL FR ]
+                priority.session = 200
+              }
+            }
+          ]
+          PW
           dbus-run-session -- bash -e <<'SESSION'
           pipewire &
           core=$!
@@ -46,26 +60,31 @@ jobs:
           pulse=$!
           trap 'kill "$pulse" "$policy" "$core" 2>/dev/null || true' EXIT
           for attempt in {1..30}; do
-            if pactl list short sources 2>/dev/null | grep -q mikra_microphone; then break; fi
+            if test "$(pactl get-default-sink 2>/dev/null)" = mikra_monitor_test &&
+              pactl list short sources 2>/dev/null | grep -q mikra_microphone; then break; fi
             sleep .2
           done
           pactl list short sources
           target/release/mikra check
-          recording="$RUNNER_TEMP/mikra-test.wav"
-          pw-record --target mikra_microphone --properties '{ node.dont-fallback = true }' \
-            --rate 22050 --channels 1 --format s16 "$recording" &
-          capture=$!
-          sleep .4
-          cargo test --locked speech::tests::virtual_microphone -- --ignored
-          kill -INT "$capture"
-          # pw-record may return a nonzero status when stopped by a signal.
-          wait "$capture" || true
-          python3 - "$recording" <<'PY'
+          capture_audio() {
+            local target=$1 filter=$2 recording=$3 capture
+            parecord --device="$target" --file-format=wav --rate=22050 --channels=1 "$recording" &
+            capture=$!
+            sleep .4
+            cargo test --locked "$filter" -- --ignored
+            kill -INT "$capture"
+            wait "$capture" || true
+            python3 - "$recording" <<'PY'
           import array, sys, wave
           with wave.open(sys.argv[1]) as recording:
               pcm = array.array("h", recording.readframes(recording.getnframes()))
           voiced = sum(abs(sample) > 256 for sample in pcm)
-          assert voiced > 2000, "No speech in the virtual microphone capture"
-          print(f"Virtual microphone recorded {voiced} non-silent samples")
+          assert voiced > 2000, "No speech in the recorded audio"
+          print(f"Recorded {voiced} non-silent samples")
           PY
+          }
+
+          capture_audio mikra_microphone speech::tests::virtual_microphone "$RUNNER_TEMP/mikra-test.wav"
+          test "$(pactl get-default-sink)" = mikra_monitor_test
+          capture_audio mikra_monitor_test.monitor monitor::tests::monitor_real_pipeline "$RUNNER_TEMP/mikra-monitor.wav"
           SESSION

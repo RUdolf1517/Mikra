@@ -7,6 +7,7 @@ static GtkApplication *application;
 static GtkWindow *window;
 static GtkEntry *field;
 static GtkLabel *status_label;
+static GtkLabel *hint_label;
 static GtkLabel *labels[9];
 static unsigned row_count;
 static unsigned window_width;
@@ -52,6 +53,31 @@ void ui_rows(const char *const *items, size_t count, size_t selected) {
 void ui_status(const char *text) {
     gtk_label_set_text(status_label, text);
     gtk_widget_set_visible(GTK_WIDGET(status_label), *text != '\0');
+}
+
+void ui_caption(const char *placeholder, const char *hint) {
+    gtk_entry_set_placeholder_text(field, placeholder);
+    gtk_label_set_text(hint_label, hint);
+}
+
+void ui_select_text(void) {
+    updating = TRUE;
+    gtk_editable_select_region(GTK_EDITABLE(field), 0, -1);
+    updating = FALSE;
+}
+
+void ui_width(unsigned width) {
+    gtk_window_set_default_size(window, (int)width, -1);
+}
+
+int ui_reserve_hotkey(unsigned key, unsigned modifiers) {
+    (void)key;
+    (void)modifiers;
+    return 0;
+}
+
+void ui_finish_hotkey(int commit) {
+    (void)commit;
 }
 
 void ui_set_text(const char *text, size_t caret) {
@@ -186,6 +212,11 @@ static gboolean create_window(GtkApplication *app) {
         gtk_box_append(GTK_BOX(box), GTK_WIDGET(labels[i]));
         gtk_widget_set_visible(GTK_WIDGET(labels[i]), FALSE);
     }
+    hint_label = GTK_LABEL(gtk_label_new(NULL));
+    gtk_label_set_xalign(hint_label, 0);
+    gtk_label_set_wrap(hint_label, TRUE);
+    gtk_widget_add_css_class(GTK_WIDGET(hint_label), "dim-label");
+    gtk_box_append(GTK_BOX(box), GTK_WIDGET(hint_label));
     status_label = GTK_LABEL(gtk_label_new(NULL));
     gtk_label_set_xalign(status_label, 0);
     gtk_label_set_wrap(status_label, TRUE);
@@ -200,6 +231,7 @@ static gboolean create_window(GtkApplication *app) {
     gtk_widget_add_controller(GTK_WIDGET(window), keys);
     g_application_hold(G_APPLICATION(app));
     timer = g_timeout_add(60, tick, NULL);
+    mikra_ready(app_state);
     return TRUE;
 }
 

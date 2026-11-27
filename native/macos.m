@@ -14,6 +14,10 @@ static void *app_state;
 static MikraPanel *panel;
 static NSTextField *field;
 static NSTextField *status_label;
+static NSTextField *hint_label;
+static EventHotKeyRef live_hotkey;
+static EventHotKeyRef reserved_hotkey;
+static UInt32 live_hotkey_id = 1;
 static NSMutableArray<NSTextField *> *labels;
 static NSStackView *stack;
 static BOOL updating;
@@ -79,6 +83,17 @@ void ui_status(const char *text) {
     fit_panel();
 }
 
+void ui_caption(const char *placeholder, const char *hint) {
+    field.placeholderString = [NSString stringWithUTF8String:placeholder];
+    hint_label.stringValue = [NSString stringWithUTF8String:hint];
+    fit_panel();
+}
+
+void ui_select_text(void) {
+    NSTextView *editor = (NSTextView *)field.currentEditor;
+    editor.selectedRange = NSMakeRange(0, editor.string.length);
+}
+
 void ui_set_text(const char *text, size_t caret) {
     updating = YES;
     NSString *value = [NSString stringWithUTF8String:text];
@@ -99,6 +114,17 @@ static NSScreen *current_screen(void) {
     }
     return NSScreen.mainScreen;
 }
+
+void ui_width(unsigned width) {
+    CGFloat max_width = NSWidth(current_screen().visibleFrame) - 32;
+    CGFloat adjusted = max_width > 100 ? MIN(width, max_width) : width;
+    NSRect frame = panel.frame;
+    frame.origin.x += (frame.size.width - adjusted) / 2;
+    frame.size.width = adjusted;
+    [panel setFrame:frame display:panel.isVisible];
+    fit_panel();
+}
+
 
 void ui_show(void) {
     if (panel.isVisible && panel.isKeyWindow) return;
@@ -128,10 +154,41 @@ void ui_quit(void) {
         modifierFlags:0 timestamp:0 windowNumber:0 context:nil subtype:0 data1:0 data2:0] atStart:NO];
 }
 
+static OSStatus register_shortcut(unsigned key, unsigned modifiers, UInt32 identifier,
+                                  EventHotKeyRef *reference) {
+    UInt32 physical = UINT32_MAX;
+    for (size_t i = 0; i < sizeof(key_map) / sizeof(key_map[0]); i++) {
+        if (key_map[i].key == key) physical = key_map[i].physical;
+    }
+    UInt32 flags = (modifiers & 1 ? shiftKey : 0) | (modifiers & 2 ? controlKey : 0)
+        | (modifiers & 4 ? optionKey : 0) | (modifiers & 8 ? cmdKey : 0);
+    return RegisterEventHotKey(physical, flags, (EventHotKeyID){0x4d696b72, identifier},
+                               GetApplicationEventTarget(), 0, reference);
+}
+
+int ui_reserve_hotkey(unsigned key, unsigned modifiers) {
+    return (int)register_shortcut(key, modifiers, 3 - live_hotkey_id, &reserved_hotkey);
+}
+
+void ui_finish_hotkey(int commit) {
+    if (!reserved_hotkey) return;
+    if (commit) {
+        UnregisterEventHotKey(live_hotkey);
+        live_hotkey = reserved_hotkey;
+        live_hotkey_id = 3 - live_hotkey_id;
+    } else {
+        UnregisterEventHotKey(reserved_hotkey);
+    }
+    reserved_hotkey = NULL;
+}
+
 static OSStatus hotkey_handler(EventHandlerCallRef next, EventRef event, void *context) {
     (void)next;
-    (void)event;
     (void)context;
+    EventHotKeyID identifier;
+    if (GetEventParameter(event, kEventParamDirectObject, typeEventHotKeyID, NULL,
+                          sizeof(identifier), NULL, &identifier) != noErr ||
+        identifier.signature != 0x4d696b72 || identifier.id != live_hotkey_id) return eventNotHandledErr;
     if (panel.isVisible && panel.isKeyWindow) {
         sync_editor();
         ui_hide();
@@ -214,6 +271,11 @@ int ui_run(void *state, unsigned width, unsigned rows, unsigned hotkey, unsigned
             label.hidden = YES;
             [labels addObject:label];
         }
+        hint_label = [NSTextField wrappingLabelWithString:@""];
+        hint_label.font = [NSFont systemFontOfSize:12];
+        hint_label.textColor = NSColor.secondaryLabelColor;
+        [stack addArrangedSubview:hint_label];
+        [hint_label.widthAnchor constraintEqualToAnchor:stack.widthAnchor].active = YES;
         status_label = [NSTextField wrappingLabelWithString:@""];
         status_label.textColor = NSColor.secondaryLabelColor;
         [stack addArrangedSubview:status_label];
@@ -221,20 +283,10 @@ int ui_run(void *state, unsigned width, unsigned rows, unsigned hotkey, unsigned
         status_label.hidden = YES;
         fit_panel();
 
-        UInt32 physical = UINT32_MAX;
-        for (size_t i = 0; i < sizeof(key_map) / sizeof(key_map[0]); i++) {
-            if (key_map[i].key == hotkey) physical = key_map[i].physical;
-        }
-        UInt32 flags = (modifiers & 1 ? shiftKey : 0) | (modifiers & 2 ? controlKey : 0)
-            | (modifiers & 4 ? optionKey : 0) | (modifiers & 8 ? cmdKey : 0);
-        EventHotKeyRef ref = NULL;
         EventHandlerRef handler = NULL;
         EventTypeSpec type = {kEventClassKeyboard, kEventHotKeyReleased};
         OSStatus result = InstallApplicationEventHandler(hotkey_handler, 1, &type, NULL, &handler);
-        if (result == noErr) {
-            result = RegisterEventHotKey(physical, flags, (EventHotKeyID){0x4d696b72, 1},
-                                        GetApplicationEventTarget(), 0, &ref);
-        }
+        if (result == noErr) result = register_shortcut(hotkey, modifiers, live_hotkey_id, &live_hotkey);
         if (result != noErr) {
             fprintf(stderr, "Mikra: could not register the global shortcut (%d). Choose a different hotkey.\n", (int)result);
             if (handler) RemoveEventHandler(handler);
@@ -251,11 +303,12 @@ int ui_run(void *state, unsigned width, unsigned rows, unsigned hotkey, unsigned
                 mikra_tick(app_state);
             }
         }];
+        mikra_ready(app_state);
         [NSApp run];
         [timer invalidate];
         [NSNotificationCenter.defaultCenter removeObserver:change];
         [NSEvent removeMonitor:monitor];
-        UnregisterEventHotKey(ref);
+        UnregisterEventHotKey(live_hotkey);
         RemoveEventHandler(handler);
         return 0;
     }

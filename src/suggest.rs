@@ -1,4 +1,4 @@
-use crate::config::Config;
+use crate::config::{Config, Language};
 use std::{collections::HashSet, fs, ops::Range, path::Path};
 
 struct Entry {
@@ -65,6 +65,103 @@ impl Dictionary {
         })
     }
 
+    pub fn options(
+        &self,
+        text: &str,
+        caret: usize,
+        limit: usize,
+        language: Language,
+    ) -> Vec<Suggestion> {
+        let mut options = self.suggest(text, caret, limit);
+        if options.len() == limit {
+            return options;
+        }
+
+        if let Some((range, typed)) = word_at(text, caret) {
+            let prefix = normalize(typed);
+            let chars: Vec<_> = prefix.chars().take(33).collect();
+            if (3..=32).contains(&chars.len()) {
+                let current = normalize(&text[range.clone()]);
+                for entry in self.words(&prefix) {
+                    if entry.key != current && close_prefix(&chars, &entry.key) {
+                        let completion = case_like(&entry.text, typed);
+                        if !options
+                            .iter()
+                            .any(|item| normalize(&item.text) == entry.key)
+                        {
+                            options.push(Suggestion {
+                                text: completion,
+                                range: range.clone(),
+                            });
+                            if options.len() == limit {
+                                return options;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let sentence = text
+            .trim_end()
+            .trim_end_matches(['.', '?', '!', '…', ':', '—', ';'])
+            .trim_end();
+        if !sentence.trim().is_empty() {
+            for ending in [".", "?", "!", "…", "?!", "!?", ":", " —", ";", "!!"] {
+                push_option(&mut options, format!("{sentence}{ending}"), text);
+                if options.len() == limit {
+                    return options;
+                }
+            }
+        }
+
+        let russian = match language {
+            Language::Ru => true,
+            Language::En => false,
+            Language::Auto => {
+                !text.chars().any(char::is_alphabetic) || text.chars().any(is_cyrillic)
+            }
+        };
+        let samples = if russian {
+            [
+                "Привет!",
+                "Добрый день!",
+                "Минуту, пожалуйста.",
+                "Спасибо!",
+                "Да.",
+                "Нет.",
+                "Я вас слышу.",
+                "Повторите, пожалуйста.",
+                "До встречи!",
+            ]
+        } else {
+            [
+                "Hello!",
+                "Good afternoon!",
+                "One moment, please.",
+                "Thank you!",
+                "Yes.",
+                "No.",
+                "I can hear you.",
+                "Could you repeat that?",
+                "See you later!",
+            ]
+        };
+        for phrase in self
+            .phrases
+            .iter()
+            .filter(|phrase| phrase.text.chars().any(is_cyrillic) == russian)
+            .map(|phrase| phrase.text.as_str())
+            .chain(samples)
+        {
+            push_option(&mut options, phrase.to_owned(), text);
+            if options.len() == limit {
+                break;
+            }
+        }
+        options
+    }
+
     pub fn suggest(&self, text: &str, caret: usize, limit: usize) -> Vec<Suggestion> {
         let mut matches = Vec::with_capacity(limit);
         let phrase_prefix = normalize(text.trim_start());
@@ -81,39 +178,21 @@ impl Dictionary {
                 }
             }
         }
-        let start = text[..caret]
-            .char_indices()
-            .rev()
-            .find(|&(_, character)| !is_word(character))
-            .map_or(0, |(index, character)| index + character.len_utf8());
-        if start == caret {
+        let Some((range, typed)) = word_at(text, caret) else {
             return matches;
-        }
-        let end = text[caret..]
-            .find(|character: char| !is_word(character))
-            .map_or(text.len(), |offset| caret + offset);
-        let prefix = normalize(&text[start..caret]);
-        let current = normalize(&text[start..end]);
-        let words = if prefix.chars().any(is_cyrillic) {
-            &self.ru
-        } else {
-            &self.en
         };
-        for entry in words {
+        let prefix = normalize(typed);
+        let current = normalize(&text[range.clone()]);
+        for entry in self.words(&prefix) {
             if entry.key.starts_with(&prefix)
                 && entry.key != current
                 && !matches
                     .iter()
                     .any(|item| normalize(&item.text) == entry.key)
             {
-                let mut completion = entry.text.clone();
-                if text[start..caret].starts_with(char::is_uppercase) {
-                    let first = completion.chars().next().unwrap();
-                    completion.replace_range(..first.len_utf8(), &first.to_uppercase().to_string());
-                }
                 matches.push(Suggestion {
-                    text: completion,
-                    range: start..end,
+                    text: case_like(&entry.text, typed),
+                    range: range.clone(),
                 });
                 if matches.len() == limit {
                     break;
@@ -121,6 +200,84 @@ impl Dictionary {
             }
         }
         matches
+    }
+    fn words(&self, prefix: &str) -> &[Entry] {
+        if prefix.chars().any(is_cyrillic) {
+            &self.ru
+        } else {
+            &self.en
+        }
+    }
+}
+
+fn word_at(text: &str, caret: usize) -> Option<(Range<usize>, &str)> {
+    let start = text[..caret]
+        .char_indices()
+        .rev()
+        .find(|&(_, character)| !is_word(character))
+        .map_or(0, |(index, character)| index + character.len_utf8());
+    if start == caret {
+        return None;
+    }
+    let end = text[caret..]
+        .find(|character: char| !is_word(character))
+        .map_or(text.len(), |offset| caret + offset);
+    Some((start..end, &text[start..caret]))
+}
+
+fn case_like(word: &str, typed: &str) -> String {
+    let mut completion = word.to_owned();
+    if typed.starts_with(char::is_uppercase) {
+        let first = completion.chars().next().unwrap();
+        completion.replace_range(..first.len_utf8(), &first.to_uppercase().to_string());
+    }
+    completion
+}
+
+fn close_prefix(typed: &[char], word: &str) -> bool {
+    fn prefix(mut left: impl Iterator<Item = char>, mut right: impl Iterator<Item = char>) -> bool {
+        left.all(|character| right.next() == Some(character))
+    }
+
+    let mut remaining = typed.iter().copied().peekable();
+    let mut candidate = word.chars().peekable();
+    while remaining.peek().is_some() && remaining.peek() == candidate.peek() {
+        remaining.next();
+        candidate.next();
+    }
+    if remaining.peek().is_none() {
+        return false;
+    }
+
+    if prefix(remaining.clone().skip(1), candidate.clone())
+        || prefix(remaining.clone(), candidate.clone().skip(1))
+        || (candidate.peek().is_some()
+            && prefix(remaining.clone().skip(1), candidate.clone().skip(1)))
+    {
+        return true;
+    }
+    match (
+        remaining.next(),
+        remaining.next(),
+        candidate.next(),
+        candidate.next(),
+    ) {
+        (Some(a), Some(b), Some(c), Some(d)) if a == d && b == c => prefix(remaining, candidate),
+        _ => false,
+    }
+}
+
+fn push_option(options: &mut Vec<Suggestion>, value: String, text: &str) {
+    let normalized = normalize(&value);
+    if normalized != normalize(text)
+        && !options
+            .iter()
+            .any(|item| normalize(&item.text) == normalized)
+    {
+        options.push(Suggestion {
+            text: value,
+            range: 0..text.len(),
+        });
     }
 }
 
@@ -157,5 +314,28 @@ mod tests {
         let item = items.pop().unwrap();
         text.replace_range(item.range, &item.text);
         assert_eq!(text, "Очень добрый пример");
+    }
+    #[test]
+    fn options_fill_the_requested_count_for_empty_and_unknown_input() {
+        let dictionary = Dictionary {
+            ru: vec![],
+            en: list("help", true),
+            phrases: list("Привет!\nHello!\n", false),
+        };
+        for (text, limit) in [("", 3), ("hel", 3), ("НезнакомоеСлово", 9), (".", 9)]
+        {
+            let choices = dictionary.options(text, text.len(), limit, Language::Auto);
+            let distinct = choices
+                .iter()
+                .map(|option| &option.text)
+                .collect::<HashSet<_>>();
+            assert_eq!(distinct.len(), limit);
+            assert_eq!(choices.len(), limit);
+        }
+        let choices = dictionary.options("hel", 3, 3, Language::Auto);
+        assert_eq!(choices[0].text, "Hello!");
+        assert_eq!(choices[1].text, "help");
+        let typo = dictionary.options("hepl", 4, 3, Language::Auto);
+        assert_eq!(typo[0].text, "help");
     }
 }
