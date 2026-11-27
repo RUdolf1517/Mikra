@@ -77,6 +77,7 @@ impl App {
             self.config.language,
         );
         self.render();
+        self.render_status();
     }
 
     fn render(&self) {
@@ -93,14 +94,26 @@ impl App {
 
     fn render_status(&self) {
         let audio = self.monitor_status.message();
-        let combined = [self.notice.as_str(), audio]
-            .into_iter()
-            .filter(|text| !text.is_empty())
-            .collect::<Vec<_>>()
-            .join(
-                "
-",
+        let preview = self.config.trigger_for(&self.text).map(|text| {
+            let mut chars = text.chars();
+            let mut preview = format!(
+                "Will speak: {}",
+                chars.by_ref().take(160).collect::<String>()
             );
+            if chars.next().is_some() {
+                preview.push('…');
+            }
+            preview
+        });
+        let combined = [
+            self.notice.as_str(),
+            audio,
+            preview.as_deref().unwrap_or(""),
+        ]
+        .into_iter()
+        .filter(|text| !text.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n");
         if let Ok(text) = CString::new(combined) {
             unsafe { ui_status(text.as_ptr()) };
         }
@@ -144,12 +157,18 @@ impl App {
         if text.is_empty() {
             return;
         }
-        if text.len() > MAX_BYTES {
-            self.notice("Text is too long. Enter up to 16 KiB of UTF-8 text.");
+        let expanded = self.config.trigger_for(text);
+        let spoken = expanded.unwrap_or(text);
+        if spoken.len() > MAX_BYTES {
+            self.notice(if expanded.is_some() {
+                "The prepared text exceeds 16 KiB of UTF-8 text."
+            } else {
+                "Text is too long. Enter up to 16 KiB of UTF-8 text."
+            });
             return;
         }
         let previous = self.playing.take().map(|playing| playing.job);
-        match self.speech.submit(text.into(), previous) {
+        match self.speech.submit(spoken.into(), previous) {
             Ok(job) => {
                 self.playing = Some(Playing {
                     job,

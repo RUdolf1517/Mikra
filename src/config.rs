@@ -119,6 +119,7 @@ pub struct Config {
     pub ru: PathBuf,
     pub en: PathBuf,
     pub phrases: PathBuf,
+    triggers: std::collections::HashMap<String, String>,
     pub language: Language,
     pub rate: u32,
     pub voice_ru: String,
@@ -166,6 +167,10 @@ impl Paths {
 }
 
 impl Config {
+    pub fn trigger_for(&self, input: &str) -> Option<&str> {
+        self.triggers.get(input.trim()).map(String::as_str)
+    }
+
     pub fn load(paths: &Paths) -> Result<Self, String> {
         Self::parse(paths, &paths.read()?)
     }
@@ -181,6 +186,7 @@ impl Config {
             ru: paths.data.join("ru.txt"),
             en: paths.data.join("en.txt"),
             phrases: paths.data.join("phrases.txt"),
+            triggers: Default::default(),
             language: Language::Auto,
             rate: 175,
             voice_ru: String::new(),
@@ -207,8 +213,22 @@ impl Config {
             if !seen.insert(key) {
                 return Err(error(&format!("duplicate option {key:?}")));
             }
-            if value.contains('\0') {
+            if key.contains('\0') || value.contains('\0') {
                 return Err(error("unexpected NUL"));
+            }
+            if let Some(trigger) = key.strip_prefix("trigger.") {
+                let trigger = trigger.trim();
+                if trigger.is_empty() || value.is_empty() {
+                    return Err(error("a trigger and its spoken text must both be nonempty"));
+                }
+                if config
+                    .triggers
+                    .insert(trigger.into(), value.into())
+                    .is_some()
+                {
+                    return Err(error(&format!("duplicate trigger {trigger:?}")));
+                }
+                continue;
             }
             let number = |min, max| {
                 value
@@ -306,6 +326,27 @@ mod tests {
             "invalid = true",
         ] {
             assert!(Config::parse(&paths, invalid).is_err(), "{invalid}");
+        }
+    }
+    #[test]
+    fn triggers_require_unique_nonempty_pairs_and_match_the_whole_input() {
+        let paths = Paths {
+            config: "/config/mikra/config.conf".into(),
+            data: "/share/mikra".into(),
+        };
+        let config = Config::parse(&paths, "trigger.пауза = Подождите = одну минуту.").unwrap();
+        assert_eq!(
+            config.trigger_for(" пауза "),
+            Some("Подождите = одну минуту.")
+        );
+        assert_eq!(config.trigger_for("пау"), None);
+        assert_eq!(config.trigger_for("пауза сейчас"), None);
+        for input in [
+            "trigger. = text",
+            "trigger.short = ",
+            "trigger.short = first\ntrigger. short = another",
+        ] {
+            assert!(Config::parse(&paths, input).is_err(), "{input}");
         }
     }
 }

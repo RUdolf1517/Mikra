@@ -60,6 +60,8 @@ Edit `$XDG_CONFIG_HOME/mikra/config.conf` (default `~/.config/mikra/config.conf`
 
 Mikra defaults to male voices. On macOS, download **Yuri** for Russian in [Accessibility → Read & Speak](https://support.apple.com/guide/mac-help/mchlp2290/mac) if needed. For English, Mikra prefers **Daniel**. On Fedora, it uses the eSpeak NG male variant `m3`. Set `voice_ru` and `voice_en` in the config to select a specific installed voice.
 
+**Phrase triggers.** Add a line such as `trigger.пауза = Одну минуту, пожалуйста, я скоро вернусь.` to the config and restart. Typing `пауза` previews the prepared text. Press Enter to speak it. Trigger names match the whole input, with case preserved and surrounding spaces ignored.
+
 **Monitoring.** Press `F3` to hear the virtual microphone through your current system playback device. On macOS, allow microphone access when prompted. On Fedora, monitoring uses `Mikra Microphone` and requires the `mikra_sink` audio target. Choose headphones or speakers as the system output. Monitoring is off at launch unless you set `monitor_on_start = true`.
 
 For a size check, run `wc -c < target/release/mikra`. Installed speech engines, UI libraries, drivers and [dictionaries](data/ATTRIBUTION.md) are separate from the executable.
