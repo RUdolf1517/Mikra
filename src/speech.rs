@@ -192,18 +192,21 @@ impl Speech {
             Command::new("/usr/bin/say").args(["-a", "?"]),
             "Audio devices",
         )?;
-        output
-            .lines()
-            .find_map(|line| {
-                let (id, name) = line.trim_start().split_once(char::is_whitespace)?;
-                (name.trim() == self.device).then(|| id.to_owned())
-            })
-            .ok_or_else(|| {
-                format!(
-                    "Audio device {:?} is unavailable. Install or select BlackHole 2ch.",
-                    self.device
-                )
-            })
+        let mut candidates = output.lines().filter_map(|line| {
+            let (id, name) = line.trim_start().split_once(char::is_whitespace)?;
+            let name = name.trim();
+            name.starts_with(&self.device).then_some((id, name))
+        });
+        let exact = candidates.next().filter(|(_, name)| *name == self.device);
+        match exact {
+            Some((id, _)) if candidates.next().is_none() && self.device.parse::<u32>().is_err() => {
+                Ok(id.to_owned())
+            }
+            _ => Err(format!(
+                "Audio device {:?} is missing or ambiguous. Select the exact name of BlackHole 2ch.",
+                self.device
+            )),
+        }
     }
 
     fn voice(&self, russian: bool) -> Result<String, String> {
@@ -393,5 +396,33 @@ mod tests {
                 .unwrap()
                 .unwrap();
         }
+    }
+
+    #[test]
+    #[ignore = "requires the platform virtual microphone"]
+    fn replaces_speech_and_reports_missing_device() {
+        let config = Config::load(&Paths::resolve().unwrap()).unwrap();
+        let mut speech = Speech::new(&config);
+        let long = speech
+            .submit(
+                "This utterance is intentionally very long. ".repeat(30),
+                None,
+            )
+            .unwrap();
+        thread::sleep(Duration::from_secs(2));
+        let short = speech.submit("Mikra test.".into(), Some(long)).unwrap();
+        short
+            .result
+            .recv_timeout(Duration::from_secs(12))
+            .unwrap()
+            .unwrap();
+
+        speech.device = "Mikra test: unavailable device".into();
+        let failed = speech.submit("This must not play.".into(), None).unwrap();
+        assert!(failed
+            .result
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap()
+            .is_err());
     }
 }

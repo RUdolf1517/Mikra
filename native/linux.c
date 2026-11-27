@@ -84,7 +84,7 @@ void ui_quit(void) {
 static gboolean key_pressed(GtkEventControllerKey *controller, guint key, guint keycode,
                             GdkModifierType flags, gpointer data) {
     (void)data;
-    unsigned mods = !!(flags & GDK_SHIFT_MASK) | (!!(flags & GDK_CONTROL_MASK) << 1)
+    unsigned mods = (!!(flags & GDK_SHIFT_MASK)) | (!!(flags & GDK_CONTROL_MASK) << 1)
         | (!!(flags & GDK_ALT_MASK) << 2) | (!!(flags & GDK_SUPER_MASK) << 3);
     switch (key) {
         case GDK_KEY_ISO_Left_Tab: key = GDK_KEY_Tab; break;
@@ -151,13 +151,13 @@ static gboolean create_window(GtkApplication *app) {
     g_signal_connect(window, "close-request", G_CALLBACK(close_request), NULL);
 
     GtkCssProvider *css = gtk_css_provider_new();
-    gtk_css_provider_load_from_data(css,
+    gtk_css_provider_load_from_string(css,
         "window.mikra { background-color: @theme_base_color; border: 1px solid alpha(@theme_fg_color, .20);"
         "border-radius: 16px; }"
         ".mikra entry { font-size: 19px; padding: 8px; }"
         ".mikra .choice { padding: 4px 8px; font-size: 14px; }"
         ".mikra .choice.selected { border-radius: 6px; background-color: alpha(@theme_selected_bg_color, .24);"
-        "font-weight: bold; }", -1);
+        "font-weight: bold; }");
     gtk_style_context_add_provider_for_display(gtk_widget_get_display(GTK_WIDGET(window)),
         GTK_STYLE_PROVIDER(css), GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
     g_object_unref(css);
