@@ -1,0 +1,254 @@
+use std::{
+    env, fs, io,
+    path::{Path, PathBuf},
+};
+
+pub const SHIFT: u32 = 1;
+pub const CTRL: u32 = 2;
+pub const ALT: u32 = 4;
+pub const SUPER: u32 = 8;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Key {
+    pub code: u32,
+    pub mods: u32,
+}
+
+// Non-printing keys use their XKB keysym values on both platforms.
+impl Key {
+    fn parse(value: &str) -> Result<Self, String> {
+        let mut parts = value.rsplit('+');
+        let name = parts.next().unwrap().trim().to_ascii_uppercase();
+        let code = match name.as_str() {
+            "SPACE" => 32,
+            "UP" => 0xff52,
+            "DOWN" => 0xff54,
+            "LEFT" => 0xff51,
+            "RIGHT" => 0xff53,
+            "TAB" => 0xff09,
+            "ENTER" => 0xff0d,
+            "ESCAPE" => 0xff1b,
+            "BACKSPACE" => 0xff08,
+            "DELETE" => 0xffff,
+            "HOME" => 0xff50,
+            "END" => 0xff57,
+            "PAGEUP" => 0xff55,
+            "PAGEDOWN" => 0xff56,
+            _ if name.len() == 1 && name.as_bytes()[0].is_ascii_alphanumeric() => {
+                name.as_bytes()[0].to_ascii_lowercase().into()
+            }
+            _ => name
+                .strip_prefix('F')
+                .and_then(|number| number.parse::<u32>().ok())
+                .filter(|number| (1..=12).contains(number))
+                .map(|number| 0xffbd + number)
+                .ok_or_else(|| format!("unknown key in {value:?}"))?,
+        };
+        let mut mods = 0;
+        for part in parts {
+            let bit = match part.trim().to_ascii_lowercase().as_str() {
+                "shift" => SHIFT,
+                "ctrl" => CTRL,
+                "alt" => ALT,
+                "super" => SUPER,
+                _ => return Err(format!("unknown modifier in {value:?}")),
+            };
+            if mods & bit != 0 {
+                return Err(format!("repeated modifier in {value:?}"));
+            }
+            mods |= bit;
+        }
+        if code < 128 && mods & (CTRL | ALT | SUPER) == 0 {
+            return Err(format!(
+                "add Ctrl, Alt or Super to {value:?} to keep normal typing available"
+            ));
+        }
+        Ok(Self { code, mods })
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum Language {
+    Auto,
+    Ru,
+    En,
+}
+
+pub struct Config {
+    pub hotkey: Key,
+    pub keys: [Key; 6],
+    pub width: u32,
+    pub suggestions: usize,
+    pub ru: PathBuf,
+    pub en: PathBuf,
+    pub phrases: PathBuf,
+    pub language: Language,
+    pub rate: u32,
+    pub voice_ru: String,
+    pub voice_en: String,
+    pub device: String,
+}
+
+pub struct Paths {
+    pub config: PathBuf,
+    pub data: PathBuf,
+}
+
+impl Paths {
+    pub fn resolve() -> Result<Self, String> {
+        let home = env::var_os("HOME").ok_or("HOME is unset")?;
+        let config_home = env::var_os("XDG_CONFIG_HOME")
+            .filter(|path| Path::new(path).is_absolute())
+            .map_or_else(|| Path::new(&home).join(".config"), PathBuf::from);
+        let data_home = env::var_os("XDG_DATA_HOME")
+            .filter(|path| Path::new(path).is_absolute())
+            .map_or_else(|| Path::new(&home).join(".local/share"), PathBuf::from);
+        let mut data = data_home.join("mikra");
+        if !data.is_dir() {
+            let exe = env::current_exe().map_err(|error| error.to_string())?;
+            if let Some(root) = exe.parent().and_then(Path::parent).and_then(Path::parent) {
+                let dev_data = root.join("data");
+                if root.join("Cargo.toml").is_file() && dev_data.is_dir() {
+                    data = dev_data;
+                }
+            }
+        }
+        Ok(Self {
+            config: config_home.join("mikra/config.conf"),
+            data,
+        })
+    }
+}
+
+impl Config {
+    pub fn load(paths: &Paths) -> Result<Self, String> {
+        let contents = match fs::read_to_string(&paths.config) {
+            Ok(contents) => contents,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
+            Err(error) => return Err(format!("{}: {error}", paths.config.display())),
+        };
+        Self::parse(paths, &contents)
+    }
+
+    fn parse(paths: &Paths, contents: &str) -> Result<Self, String> {
+        let mut config = Self {
+            hotkey: Key::parse("Ctrl+Alt+Space").unwrap(),
+            keys: ["Up", "Down", "Tab", "Enter", "Escape", "Ctrl+Q"]
+                .map(|key| Key::parse(key).unwrap()),
+            width: 580,
+            suggestions: 5,
+            ru: paths.data.join("ru.txt"),
+            en: paths.data.join("en.txt"),
+            phrases: paths.data.join("phrases.txt"),
+            language: Language::Auto,
+            rate: 175,
+            voice_ru: String::new(),
+            voice_en: String::new(),
+            device: if cfg!(target_os = "macos") {
+                "BlackHole 2ch"
+            } else {
+                "mikra_sink"
+            }
+            .into(),
+        };
+        let mut seen = std::collections::HashSet::new();
+        for (index, line) in contents.lines().enumerate() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let error =
+                |message: &str| format!("{}:{}: {message}", paths.config.display(), index + 1);
+            let (key, value) = line
+                .split_once('=')
+                .ok_or_else(|| error("expected key = value"))?;
+            let (key, value) = (key.trim(), value.trim());
+            if !seen.insert(key) {
+                return Err(error(&format!("duplicate option {key:?}")));
+            }
+            if value.contains('\0') {
+                return Err(error("unexpected NUL"));
+            }
+            let number = |min, max| {
+                value
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|n| (min..=max).contains(n))
+                    .ok_or_else(|| error(&format!("{key} must be between {min} and {max}")))
+            };
+            let binding = || Key::parse(value).map_err(|message| error(&message));
+            let path = || paths.config.parent().unwrap().join(value);
+            match key {
+                "hotkey" => config.hotkey = binding()?,
+                "up" => config.keys[0] = binding()?,
+                "down" => config.keys[1] = binding()?,
+                "accept" => config.keys[2] = binding()?,
+                "speak" => config.keys[3] = binding()?,
+                "close" => config.keys[4] = binding()?,
+                "quit" => config.keys[5] = binding()?,
+                "width" => config.width = number(280, 1200)?,
+                "suggestions" => config.suggestions = number(1, 9)? as usize,
+                "dictionary_ru" | "dictionary_en" | "phrases" if value.is_empty() => {}
+                "dictionary_ru" => config.ru = path(),
+                "dictionary_en" => config.en = path(),
+                "phrases" => config.phrases = path(),
+                "language" => {
+                    config.language = match value {
+                        "auto" => Language::Auto,
+                        "ru" => Language::Ru,
+                        "en" => Language::En,
+                        _ => return Err(error("language must be auto, ru or en")),
+                    };
+                }
+                "rate" => config.rate = number(80, 450)?,
+                "voice_ru" => config.voice_ru = value.into(),
+                "voice_en" => config.voice_en = value.into(),
+                "audio_device" if value.is_empty() => {}
+                "audio_device" => config.device = value.into(),
+                _ => return Err(error(&format!("unknown option {key:?}"))),
+            }
+        }
+        for (index, key) in config.keys.iter().enumerate() {
+            if (cfg!(target_os = "macos") && *key == config.hotkey)
+                || config.keys[..index].contains(key)
+            {
+                return Err(format!(
+                    "{}: keyboard shortcuts must be distinct",
+                    paths.config.display()
+                ));
+            }
+        }
+        Ok(config)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_bindings_and_resolves_relative_paths() {
+        let paths = Paths {
+            config: "/config/mikra/config.conf".into(),
+            data: "/share/mikra".into(),
+        };
+        let config = Config::parse(&paths, "phrases = custom.txt\naccept = Alt+1").unwrap();
+        assert_eq!(config.phrases, Path::new("/config/mikra/custom.txt"));
+        assert_eq!(
+            config.keys[2],
+            Key {
+                code: 49,
+                mods: ALT
+            }
+        );
+        for invalid in [
+            "width = 10",
+            "accept = A",
+            "up = Down",
+            "rate = 90\nrate = 100",
+            "invalid = true",
+        ] {
+            assert!(Config::parse(&paths, invalid).is_err(), "{invalid}");
+        }
+    }
+}

@@ -1,0 +1,397 @@
+use crate::{
+    config::{Config, Language},
+    suggest::is_cyrillic,
+};
+use std::{
+    io::Write,
+    process::{Child, Command, Stdio},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc, Arc,
+    },
+    thread,
+    time::Duration,
+};
+
+#[derive(Clone)]
+pub struct Speech {
+    language: Language,
+    rate: String,
+    ru: String,
+    en: String,
+    device: String,
+}
+
+pub struct Job {
+    cancel: Arc<AtomicBool>,
+    pub result: mpsc::Receiver<Result<(), String>>,
+}
+
+impl Job {
+    pub fn cancel_and_wait(self) {
+        self.cancel.store(true, Ordering::Relaxed);
+        let _ = self.result.recv();
+    }
+}
+
+impl Drop for Job {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+}
+
+fn captured(command: &mut Command, label: &str) -> Result<String, String> {
+    let output = command
+        .output()
+        .map_err(|error| format!("{label}: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "{label}: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+fn start(command: &mut Command, label: &str) -> Result<Child, String> {
+    command
+        .stderr(Stdio::inherit())
+        .spawn()
+        .map_err(|error| format!("{label}: {error}"))
+}
+
+fn feed(child: &mut Child, text: &str) -> Result<(), String> {
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(text.as_bytes())
+        .map_err(|error| format!("Could not send text to the speech engine: {error}"))
+}
+
+fn stop(child: &mut Child) {
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+fn finish(label: &str, child: &mut Child, cancel: &AtomicBool) -> Result<bool, String> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err("Speech cancelled".into());
+    }
+    match child.try_wait() {
+        Ok(None) => Ok(false),
+        Ok(Some(status)) if status.success() => Ok(true),
+        Ok(Some(status)) => Err(format!("{label} exited with {status}")),
+        Err(error) => Err(format!("{label}: {error}")),
+    }
+}
+
+fn wait_for(
+    label: &str,
+    child: &mut Child,
+    cancel: &AtomicBool,
+    text: Option<&str>,
+) -> Result<(), String> {
+    let result = (|| {
+        if let Some(text) = text {
+            feed(child, text)?;
+        }
+        while !finish(label, child, cancel)? {
+            thread::sleep(Duration::from_millis(20));
+        }
+        Ok(())
+    })();
+    if result.is_err() {
+        stop(child);
+    }
+    result
+}
+
+impl Speech {
+    pub fn new(config: &Config) -> Self {
+        Self {
+            language: config.language,
+            rate: config.rate.to_string(),
+            ru: config.voice_ru.clone(),
+            en: config.voice_en.clone(),
+            device: config.device.clone(),
+        }
+    }
+
+    fn russian(&self, text: &str) -> bool {
+        match self.language {
+            Language::Ru => true,
+            Language::En => false,
+            Language::Auto => {
+                let mut ru = 0;
+                let mut en = 0;
+                for character in text.chars().filter(|character| character.is_alphabetic()) {
+                    if is_cyrillic(character) {
+                        ru += 1;
+                    } else {
+                        en += 1;
+                    }
+                }
+                ru > en
+            }
+        }
+    }
+
+    pub fn check(&self) -> Result<(), String> {
+        let device = self.target()?;
+        for russian in [true, false] {
+            if matches!(
+                (self.language, russian),
+                (Language::Ru, false) | (Language::En, true)
+            ) {
+                continue;
+            }
+            let voice = self.voice(russian)?;
+            #[cfg(target_os = "linux")]
+            captured(
+                Command::new("espeak-ng").args(["-v", &voice, "-q", "Mikra"]),
+                "eSpeak NG voice",
+            )?;
+            println!(
+                "{} voice: {voice}",
+                if russian { "Russian" } else { "English" }
+            );
+        }
+        println!("Audio target: {} ({device})", self.device);
+        Ok(())
+    }
+
+    pub fn submit(&self, text: String, previous: Option<Job>) -> Result<Job, String> {
+        let speech = self.clone();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let worker_cancel = Arc::clone(&cancel);
+        let (sender, result) = mpsc::channel();
+        thread::Builder::new()
+            .name("mikra-speech".into())
+            .spawn(move || {
+                if let Some(previous) = previous {
+                    // Reap the previous process(es) before starting another utterance.
+                    previous.cancel_and_wait();
+                }
+                let response = if worker_cancel.load(Ordering::Relaxed) {
+                    Err("Speech cancelled".into())
+                } else {
+                    speech.play(&text, &worker_cancel)
+                };
+                let _ = sender.send(response);
+            })
+            .map_err(|error| format!("Could not start speech: {error}"))?;
+        Ok(Job { cancel, result })
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Speech {
+    fn target(&self) -> Result<String, String> {
+        let output = captured(
+            Command::new("/usr/bin/say").args(["-a", "?"]),
+            "Audio devices",
+        )?;
+        output
+            .lines()
+            .find_map(|line| {
+                let (id, name) = line.trim_start().split_once(char::is_whitespace)?;
+                (name.trim() == self.device).then(|| id.to_owned())
+            })
+            .ok_or_else(|| {
+                format!(
+                    "Audio device {:?} is unavailable. Install or select BlackHole 2ch.",
+                    self.device
+                )
+            })
+    }
+
+    fn voice(&self, russian: bool) -> Result<String, String> {
+        let requested = if russian { &self.ru } else { &self.en };
+        let prefix = if russian { "ru_" } else { "en_" };
+        let preferred = if russian { "Milena" } else { "Samantha" };
+        let voices = captured(
+            Command::new("/usr/bin/say").args(["-v", "?"]),
+            "macOS voices",
+        )?;
+        let mut fallback = None;
+        for line in voices.lines() {
+            let Some((fields, _)) = line.split_once('#') else {
+                continue;
+            };
+            let Some((name, locale)) = fields.trim().rsplit_once(char::is_whitespace) else {
+                continue;
+            };
+            let name = name.trim_end();
+            if name == requested
+                || (requested.is_empty() && name == preferred && locale.starts_with(prefix))
+            {
+                return Ok(name.to_owned());
+            }
+            if requested.is_empty() && locale.starts_with(prefix) && fallback.is_none() {
+                fallback = Some(name.to_owned());
+            }
+        }
+        fallback.ok_or_else(|| {
+            format!(
+                "No installed macOS voice for {} ({requested:?})",
+                if russian { "Russian" } else { "English" }
+            )
+        })
+    }
+
+    fn play(&self, text: &str, cancel: &AtomicBool) -> Result<(), String> {
+        self.target()?;
+        let voice = self.voice(self.russian(text))?;
+        if cancel.load(Ordering::Relaxed) {
+            return Err("Speech cancelled".into());
+        }
+        let mut child = start(
+            Command::new("/usr/bin/say")
+                .args([
+                    "-a",
+                    &self.device,
+                    "-v",
+                    &voice,
+                    "-r",
+                    &self.rate,
+                    "-f",
+                    "-",
+                ])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null()),
+            "say",
+        )?;
+        // Apple's speech engine otherwise interprets [[...]] as embedded commands.
+        wait_for("say", &mut child, cancel, Some(&text.replace("[[", "[ [")))
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Speech {
+    fn target(&self) -> Result<String, String> {
+        let sinks = captured(
+            Command::new("pactl").args(["list", "short", "sinks"]),
+            "PipeWire sinks",
+        )?;
+        if !sinks
+            .lines()
+            .any(|line| line.split_whitespace().nth(1) == Some(&self.device))
+        {
+            return Err(format!(
+                "PipeWire sink {:?} is unavailable. Enable the Mikra microphone configuration.",
+                self.device
+            ));
+        }
+        captured(Command::new("pw-play").arg("--version"), "pw-play")?;
+        if self.device == "mikra_sink" {
+            let sources = captured(
+                Command::new("pactl").args(["list", "short", "sources"]),
+                "PipeWire sources",
+            )?;
+            if !sources
+                .lines()
+                .any(|line| line.split_whitespace().nth(1) == Some("mikra_microphone"))
+            {
+                return Err(
+                    "PipeWire did not create Mikra Microphone. Check the PipeWire configuration."
+                        .into(),
+                );
+            }
+        }
+        Ok(self.device.clone())
+    }
+
+    fn voice(&self, russian: bool) -> Result<String, String> {
+        let (requested, default) = if russian {
+            (&self.ru, "ru")
+        } else {
+            (&self.en, "en-us")
+        };
+        Ok(if requested.is_empty() {
+            default.to_owned()
+        } else {
+            requested.clone()
+        })
+    }
+
+    fn play(&self, text: &str, cancel: &AtomicBool) -> Result<(), String> {
+        use std::{
+            fs::File,
+            io::{self, Seek},
+            os::fd::FromRawFd,
+        };
+        extern "C" {
+            fn memfd_create(name: *const std::ffi::c_char, flags: u32) -> std::ffi::c_int;
+        }
+
+        let device = self.target()?;
+        let voice = self.voice(self.russian(text))?;
+        if cancel.load(Ordering::Relaxed) {
+            return Err("Speech cancelled".into());
+        }
+
+        // Give eSpeak and libsndfile a seekable WAV without creating a disk file.
+        const MFD_CLOEXEC: u32 = 1;
+        let fd = unsafe { memfd_create(c"mikra.wav".as_ptr(), MFD_CLOEXEC) };
+        if fd < 0 {
+            return Err(format!(
+                "Could not create a speech buffer: {}",
+                io::Error::last_os_error()
+            ));
+        }
+        let mut wav = unsafe { File::from_raw_fd(fd) };
+        let output = wav
+            .try_clone()
+            .map_err(|error| format!("Speech buffer: {error}"))?;
+        let mut synth = start(
+            Command::new("espeak-ng")
+                .args([
+                    "-v",
+                    &voice,
+                    "-s",
+                    &self.rate,
+                    "--stdin",
+                    "-w",
+                    "/proc/self/fd/1",
+                ])
+                .stdin(Stdio::piped())
+                .stdout(output),
+            "eSpeak NG",
+        )?;
+        wait_for("eSpeak NG", &mut synth, cancel, Some(text))?;
+
+        wav.rewind()
+            .map_err(|error| format!("Speech buffer: {error}"))?;
+        if cancel.load(Ordering::Relaxed) {
+            return Err("Speech cancelled".into());
+        }
+        let mut player = start(Command::new("pw-play").args([
+            "--target", &device, "--properties",
+            "{ node.dont-fallback = true node.dont-reconnect = true node.dont-move = true }",
+            "/proc/self/fd/0",
+        ]).stdin(wav).stdout(Stdio::null()), "pw-play")?;
+        wait_for("pw-play", &mut player, cancel, None)
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use crate::config::Paths;
+
+    #[test]
+    #[ignore = "requires the Mikra PipeWire sink and virtual microphone"]
+    fn virtual_microphone() {
+        let config = Config::load(&Paths::resolve().unwrap()).unwrap();
+        let speech = Speech::new(&config);
+        speech.check().unwrap();
+        for text in ["Добрый день, это тест.", "Hello, this is a test."] {
+            let job = speech.submit(text.into(), None).unwrap();
+            job.result
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap()
+                .unwrap();
+        }
+    }
+}

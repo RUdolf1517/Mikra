@@ -1,0 +1,65 @@
+name: Check
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        os: [macos-15, ubuntu-26.04]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install Linux system dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libgtk-4-dev libgtk4-layer-shell-dev \
+            espeak-ng pipewire-bin pipewire-pulse pulseaudio-utils wireplumber dbus-daemon
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+      - run: cargo build --locked --release
+      - name: Measure release binary
+        run: |
+          bytes=$(wc -c < target/release/mikra)
+          echo "Mikra release binary — $bytes bytes" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Record both voices from the PipeWire microphone
+        if: runner.os == 'Linux'
+        run: |
+          export XDG_RUNTIME_DIR="$RUNNER_TEMP/mikra-runtime"
+          export XDG_CONFIG_HOME="$RUNNER_TEMP/mikra-config"
+          mkdir -m 700 "$XDG_RUNTIME_DIR"
+          mkdir -p "$XDG_CONFIG_HOME/pipewire/pipewire.conf.d"
+          cp packaging/mikra.pipewire.conf "$XDG_CONFIG_HOME/pipewire/pipewire.conf.d/"
+          dbus-run-session -- bash -e <<'SESSION'
+          pipewire &
+          core=$!
+          wireplumber &
+          policy=$!
+          pipewire-pulse &
+          pulse=$!
+          trap 'kill "$pulse" "$policy" "$core" 2>/dev/null || true' EXIT
+          for attempt in {1..30}; do
+            if pactl list short sources 2>/dev/null | grep -q mikra_microphone; then break; fi
+            sleep .2
+          done
+          pactl list short sources
+          target/release/mikra check
+          recording="$RUNNER_TEMP/mikra-test.wav"
+          pw-record --target mikra_microphone --rate 22050 --channels 1 --format s16 "$recording" &
+          capture=$!
+          sleep .4
+          cargo test --locked speech::tests::virtual_microphone -- --ignored
+          kill -INT "$capture"
+          wait "$capture"
+          python3 - "$recording" <<'PY'
+          import array, sys, wave
+          with wave.open(sys.argv[1]) as recording:
+              pcm = array.array("h", recording.readframes(recording.getnframes()))
+          assert sum(abs(sample) > 256 for sample in pcm) > 2000, "No speech in the virtual microphone capture"
+          PY
+          SESSION
