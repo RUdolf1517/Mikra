@@ -6,7 +6,7 @@ Mikra turns typed text into speech and sends it to a virtual microphone. A globa
 
 Mikra targets macOS on Apple Silicon and Fedora with KDE Plasma on Wayland. It uses installed system libraries and speech engines. Build with Rust and Cargo (1.85 or later).
 
-- **macOS** — Install the Xcode Command Line Tools and [BlackHole 2ch](https://github.com/ExistentialAudio/BlackHole#installation-instructions). Install Russian and English system voices if needed.
+- **macOS** — Install the Xcode Command Line Tools and the [BlackHole 2ch virtual audio driver](https://github.com/ExistentialAudio/BlackHole#installation-instructions). With Homebrew, run `brew install --cask blackhole-2ch`. Installing the driver can briefly interrupt system audio. Install Russian and English system voices if needed.
 - **Fedora** — Install `gcc cargo gtk4-devel gtk4-layer-shell-devel espeak-ng pipewire-utils pipewire-pulseaudio pulseaudio-utils wireplumber`.
 
 Build and install for the current user from the project directory:

@@ -375,13 +375,13 @@ impl Speech {
     }
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::config::Paths;
 
     #[test]
-    #[ignore = "requires the Mikra PipeWire sink and virtual microphone"]
+    #[ignore = "requires the platform virtual microphone"]
     fn virtual_microphone() {
         let config = Config::load(&Paths::resolve().unwrap()).unwrap();
         let speech = Speech::new(&config);
