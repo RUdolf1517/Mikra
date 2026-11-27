@@ -76,6 +76,21 @@ static AudioDeviceID device_named(NSString *name) {
     return match;
 }
 
+bool mikra_audio_output_available(AudioDeviceID device) {
+    AudioObjectPropertyAddress address = {kAudioDevicePropertyStreams, kAudioDevicePropertyScopeOutput,
+                                          kAudioObjectPropertyElementMain};
+    UInt32 size = 0;
+    return device != kAudioObjectUnknown &&
+        AudioObjectGetPropertyDataSize(device, &address, 0, NULL, &size) == noErr && size > 0;
+}
+
+AudioDeviceID mikra_speech_output(const char *name) {
+    @autoreleasepool {
+        AudioDeviceID device = device_named([NSString stringWithUTF8String:name]);
+        return mikra_audio_output_available(device) ? device : kAudioObjectUnknown;
+    }
+}
+
 static BOOL contains_input(AudioDeviceID output, AudioDeviceID source, NSString *sourceUID) {
     if (output == source) return YES;
     AudioObjectPropertyAddress address = {kAudioAggregateDevicePropertyFullSubDeviceList,

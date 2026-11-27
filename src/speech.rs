@@ -3,13 +3,20 @@ use crate::{
     suggest::is_cyrillic,
 };
 use std::{
-    io::Write,
-    process::{Child, Command, Stdio},
+    process::Command,
     sync::{
         atomic::{AtomicBool, Ordering},
         mpsc, Arc,
     },
     thread,
+};
+
+#[cfg(target_os = "macos")]
+use std::ffi::{c_char, c_int, c_void, CString};
+#[cfg(target_os = "linux")]
+use std::{
+    io::{Read, Write},
+    process::{Child, Stdio},
     time::Duration,
 };
 
@@ -54,6 +61,7 @@ pub(crate) fn captured(command: &mut Command, label: &str) -> Result<String, Str
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
+#[cfg(target_os = "linux")]
 fn start(command: &mut Command, label: &str) -> Result<Child, String> {
     command
         .stderr(Stdio::inherit())
@@ -61,20 +69,13 @@ fn start(command: &mut Command, label: &str) -> Result<Child, String> {
         .map_err(|error| format!("{label}: {error}"))
 }
 
-fn feed(child: &mut Child, text: &str) -> Result<(), String> {
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(text.as_bytes())
-        .map_err(|error| format!("Could not send text to the speech engine: {error}"))
-}
-
+#[cfg(target_os = "linux")]
 fn stop(child: &mut Child) {
     let _ = child.kill();
     let _ = child.wait();
 }
 
+#[cfg(target_os = "linux")]
 fn finish(label: &str, child: &mut Child, cancel: &AtomicBool) -> Result<bool, String> {
     if cancel.load(Ordering::Relaxed) {
         return Err("Speech cancelled".into());
@@ -87,25 +88,18 @@ fn finish(label: &str, child: &mut Child, cancel: &AtomicBool) -> Result<bool, S
     }
 }
 
-fn wait_for(
-    label: &str,
-    child: &mut Child,
-    cancel: &AtomicBool,
-    text: Option<&str>,
-) -> Result<(), String> {
-    let result = (|| {
-        if let Some(text) = text {
-            feed(child, text)?;
+#[cfg(target_os = "linux")]
+fn wait_for(label: &str, child: &mut Child, cancel: &AtomicBool) -> Result<(), String> {
+    loop {
+        match finish(label, child, cancel) {
+            Ok(true) => return Ok(()),
+            Ok(false) => thread::sleep(Duration::from_millis(20)),
+            Err(error) => {
+                stop(child);
+                return Err(error);
+            }
         }
-        while !finish(label, child, cancel)? {
-            thread::sleep(Duration::from_millis(20));
-        }
-        Ok(())
-    })();
-    if result.is_err() {
-        stop(child);
     }
-    result
 }
 
 impl Speech {
@@ -230,27 +224,33 @@ fn select_macos_voice<'list>(
 }
 
 #[cfg(target_os = "macos")]
+extern "C" {
+    fn mikra_speech_output(name: *const c_char) -> u32;
+    fn mikra_speak_words(
+        device: u32,
+        voice: *const c_char,
+        rate: f32,
+        words: *const *const c_char,
+        count: usize,
+        cancelled: extern "C" fn(*const c_void) -> bool,
+        context: *const c_void,
+    ) -> c_int;
+}
+
+#[cfg(target_os = "macos")]
 impl Speech {
-    fn target(&self) -> Result<String, String> {
-        let output = captured(
-            Command::new("/usr/bin/say").args(["-a", "?"]),
-            "Audio devices",
-        )?;
-        let mut candidates = output.lines().filter_map(|line| {
-            let (id, name) = line.trim_start().split_once(char::is_whitespace)?;
-            let name = name.trim();
-            name.starts_with(&self.device).then_some((id, name))
-        });
-        let exact = candidates.next().filter(|(_, name)| *name == self.device);
-        match exact {
-            Some((id, _)) if candidates.next().is_none() && self.device.parse::<u32>().is_err() => {
-                Ok(id.to_owned())
-            }
-            _ => Err(format!(
-                "Audio device {:?} is missing or ambiguous. Select the exact name of BlackHole 2ch.",
-                self.device
-            )),
+    fn output_id(&self) -> Result<u32, String> {
+        let name = CString::new(self.device.as_str()).expect("validated device");
+        let device = unsafe { mikra_speech_output(name.as_ptr()) };
+        if device == 0 {
+            Err(format!("Audio device {:?} is missing or ambiguous. Select the exact name of BlackHole 2ch.", self.device))
+        } else {
+            Ok(device)
         }
+    }
+
+    fn target(&self) -> Result<String, String> {
+        self.output_id().map(|device| device.to_string())
     }
 
     fn voice(&self, language: Language) -> Result<String, String> {
@@ -279,29 +279,42 @@ impl Speech {
     }
 
     fn play(&self, text: &str, cancel: &AtomicBool) -> Result<(), String> {
-        self.target()?;
-        let voice = self.voice(self.detect_language(text))?;
-        if cancel.load(Ordering::Relaxed) {
-            return Err("Speech cancelled".into());
+        extern "C" fn cancelled(context: *const c_void) -> bool {
+            unsafe { &*context.cast::<AtomicBool>() }.load(Ordering::Relaxed)
         }
-        let mut child = start(
-            Command::new("/usr/bin/say")
-                .args([
-                    "-a",
-                    &self.device,
-                    "-v",
-                    &voice,
-                    "-r",
-                    &self.rate,
-                    "-f",
-                    "-",
-                ])
-                .stdin(Stdio::piped())
-                .stdout(Stdio::null()),
-            "say",
-        )?;
-        // Apple's speech engine otherwise interprets [[...]] as embedded commands.
-        wait_for("say", &mut child, cancel, Some(&text.replace("[[", "[ [")))
+
+        let device = self.output_id()?;
+        let voice = self.voice(self.detect_language(text))?;
+        let voice = CString::new(voice).map_err(|error| error.to_string())?;
+        let words = text
+            .split_whitespace()
+            .map(|word| {
+                // Apple's engine otherwise interprets [[...]] as embedded commands.
+                CString::new(word.replace("[[", "[ [")).map_err(|error| error.to_string())
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let pointers: Vec<_> = words.iter().map(|word| word.as_ptr()).collect();
+        let status = unsafe {
+            mikra_speak_words(
+                device,
+                voice.as_ptr(),
+                self.rate.parse().expect("validated rate"),
+                pointers.as_ptr(),
+                pointers.len(),
+                cancelled,
+                std::ptr::from_ref(cancel).cast(),
+            )
+        };
+        match status {
+            0 => Ok(()),
+            1 => Err("Speech cancelled".into()),
+            2 => Err(format!(
+                "Could not initialize voice {:?}.",
+                voice.to_string_lossy()
+            )),
+            3 => Err("The selected audio output is unavailable.".into()),
+            _ => Err("The speech engine could not read a word.".into()),
+        }
     }
 }
 
@@ -354,69 +367,86 @@ impl Speech {
     }
 
     fn play(&self, text: &str, cancel: &AtomicBool) -> Result<(), String> {
-        use std::{
-            fs::File,
-            io::{self, Seek},
-            os::fd::FromRawFd,
-        };
-        extern "C" {
-            fn memfd_create(name: *const std::ffi::c_char, flags: u32) -> std::ffi::c_int;
-        }
-
         let device = self.target()?;
         let voice = self.voice(self.detect_language(text))?;
         if cancel.load(Ordering::Relaxed) {
             return Err("Speech cancelled".into());
         }
-
-        // Give eSpeak and libsndfile a seekable WAV without creating a disk file.
-        const MFD_CLOEXEC: u32 = 1;
-        let fd = unsafe { memfd_create(c"mikra.wav".as_ptr(), MFD_CLOEXEC) };
-        if fd < 0 {
-            return Err(format!(
-                "Could not create a speech buffer: {}",
-                io::Error::last_os_error()
-            ));
+        let mut command = Command::new("espeak-ng");
+        command.args(["-v", &voice, "-s", &self.rate, "-z", "--stdout"]);
+        // eSpeak's line-by-line reader is limited to 999 bytes per line.
+        let bulk = text.split_whitespace().any(|word| word.len() >= 999);
+        if bulk {
+            command.arg("--stdin");
         }
-        let mut wav = unsafe { File::from_raw_fd(fd) };
-        let output = wav
-            .try_clone()
-            .map_err(|error| format!("Speech buffer: {error}"))?;
         let mut synth = start(
-            Command::new("espeak-ng")
-                .args([
-                    "-v",
-                    &voice,
-                    "-s",
-                    &self.rate,
-                    "--stdin",
-                    "-w",
-                    "/proc/self/fd/1",
-                ])
-                .stdin(Stdio::piped())
-                .stdout(output),
+            command.stdin(Stdio::piped()).stdout(Stdio::piped()),
             "eSpeak NG",
         )?;
-        wait_for("eSpeak NG", &mut synth, cancel, Some(text))?;
+        let mut input = synth.stdin.take().unwrap();
+        let mut audio = synth.stdout.take().unwrap();
 
-        wav.rewind()
-            .map_err(|error| format!("Speech buffer: {error}"))?;
-        if cancel.load(Ordering::Relaxed) {
-            return Err("Speech cancelled".into());
-        }
-        let mut player = start(Command::new("pw-play").args([
-            "--target", &device, "--properties",
-            "{ node.dont-fallback = true node.dont-reconnect = true node.dont-move = true }",
-            "/proc/self/fd/0",
-        ]).stdin(wav).stdout(Stdio::null()), "pw-play")?;
-        wait_for("pw-play", &mut player, cancel, None)
+        thread::scope(|scope| {
+            let feed =
+                match thread::Builder::new().spawn_scoped(scope, move || -> std::io::Result<()> {
+                    if bulk {
+                        writeln!(input, "{text}")?;
+                    } else {
+                        for word in text.split_whitespace() {
+                            writeln!(input, "{word}")?;
+                        }
+                    }
+                    Ok(())
+                }) {
+                    Ok(feed) => feed,
+                    Err(error) => {
+                        stop(&mut synth);
+                        return Err(format!("Could not feed speech: {error}"));
+                    }
+                };
+            let result = (|| {
+                let rate = wav_rate(&mut audio)?.to_string();
+                let mut player = start(Command::new("pw-play").args([
+                    "--raw", "--rate", &rate, "--channels", "1", "--format", "s16", "--target", &device,
+                    "--properties", "{ node.dont-fallback = true node.dont-reconnect = true node.dont-move = true }", "-",
+                ]).stdin(audio).stdout(Stdio::null()), "pw-play")?;
+                wait_for("pw-play", &mut player, cancel)?;
+                wait_for("eSpeak NG", &mut synth, cancel)
+            })();
+            if result.is_err() {
+                stop(&mut synth);
+            }
+            let feed = feed
+                .join()
+                .map_err(|_| "The speech input worker failed.".to_owned())?;
+            result.and_then(|()| feed.map_err(|error| format!("Could not feed speech: {error}")))
+        })
     }
+}
+
+#[cfg(target_os = "linux")]
+fn wav_rate(audio: &mut impl Read) -> Result<u32, String> {
+    // eSpeak writes this fixed 44-byte PCM header before streaming samples.
+    let mut header = [0; 44];
+    audio
+        .read_exact(&mut header)
+        .map_err(|error| format!("Could not read eSpeak audio: {error}"))?;
+    if &header[..4] != b"RIFF"
+        || &header[8..16] != b"WAVEfmt "
+        || &header[16..24] != b"\x10\0\0\0\x01\0\x01\0"
+        || &header[32..40] != b"\x02\0\x10\0data"
+    {
+        return Err("eSpeak returned an unsupported WAV format.".into());
+    }
+    Ok(u32::from_le_bytes(header[24..28].try_into().unwrap()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::config::Paths;
+    #[cfg(target_os = "macos")]
+    use std::time::Duration;
 
     #[cfg(target_os = "macos")]
     #[test]

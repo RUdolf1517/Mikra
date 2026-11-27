@@ -50,7 +50,7 @@ Run `~/.local/bin/mikra check` to validate the paths, voices, and audio target. 
 | Ctrl+Q | Exit Mikra |
 | F3 | Toggle virtual microphone monitoring |
 
-The panel closes when speech starts. A new submission interrupts the previous one. An audio error reopens the panel and preserves the draft.
+Mikra speaks words one at a time in their original order. The panel closes when speech starts. A new submission interrupts the previous one. An audio error reopens the panel and preserves the draft.
 
 On Mac keyboards with media keys, use `Fn+F3` to toggle monitoring.
 
