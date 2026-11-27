@@ -19,6 +19,7 @@ pub struct Speech {
     rate: String,
     ru: String,
     en: String,
+    extra_voice: String,
     device: String,
 }
 
@@ -114,14 +115,13 @@ impl Speech {
             rate: config.rate.to_string(),
             ru: config.voice_ru.clone(),
             en: config.voice_en.clone(),
+            extra_voice: config.voice.clone(),
             device: config.device.clone(),
         }
     }
 
-    fn russian(&self, text: &str) -> bool {
+    fn detect_language(&self, text: &str) -> Language {
         match self.language {
-            Language::Ru => true,
-            Language::En => false,
             Language::Auto => {
                 let mut ru = 0;
                 let mut en = 0;
@@ -132,21 +132,24 @@ impl Speech {
                         en += 1;
                     }
                 }
-                ru > en
+                if ru > en {
+                    Language::Ru
+                } else {
+                    Language::En
+                }
             }
+            language => language,
         }
     }
 
     pub fn check(&self) -> Result<(), String> {
         let device = self.target()?;
-        for russian in [true, false] {
-            if matches!(
-                (self.language, russian),
-                (Language::Ru, false) | (Language::En, true)
-            ) {
-                continue;
-            }
-            let voice = self.voice(russian)?;
+        let languages: &[Language] = match &self.language {
+            Language::Auto => &[Language::Ru, Language::En],
+            language => std::slice::from_ref(language),
+        };
+        for &language in languages {
+            let voice = self.voice(language)?;
             #[cfg(target_os = "linux")]
             captured(
                 Command::new("espeak-ng").args(["-v", &voice, "-q", "Mikra"]),
@@ -154,7 +157,11 @@ impl Speech {
             )?;
             println!(
                 "{} voice: {voice}",
-                if russian { "Russian" } else { "English" }
+                match language {
+                    Language::Ru => "Russian",
+                    Language::En => "English",
+                    language => language.code(),
+                }
             );
         }
         println!("Audio target: {} ({device})", self.device);
@@ -189,7 +196,7 @@ impl Speech {
 fn select_macos_voice<'list>(
     voices: &'list str,
     requested: &str,
-    russian: bool,
+    language: Language,
 ) -> Option<&'list str> {
     let available = voices.lines().filter_map(|line| {
         let (fields, _) = line.split_once('#')?;
@@ -202,15 +209,22 @@ fn select_macos_voice<'list>(
             .next();
     }
 
-    let (prefix, preferred): (&str, &[&str]) = if russian {
-        ("ru_", &["Yuri"])
-    } else {
-        ("en_", &["Daniel", "Alex", "Tom", "Oliver", "Lee", "Fred"])
+    let preferred: &[&str] = match language.code() {
+        "ru" => &["Yuri"],
+        "en" => &["Daniel", "Alex", "Tom", "Oliver", "Lee", "Fred"],
+        "de" => &["Markus", "Yannick"],
+        "es" => &["Jorge", "Diego", "Juan"],
+        "fr" => &["Thomas", "Nicolas"],
+        _ => &[],
     };
     preferred.iter().find_map(|wanted| {
         available.clone().find_map(|(name, locale)| {
             let base = name.split_once(" (").map_or(name, |(base, _)| base);
-            (locale.starts_with(prefix) && base == *wanted).then_some(name)
+            (locale
+                .split_once('_')
+                .is_some_and(|(code, _)| code == language.code())
+                && base == *wanted)
+                .then_some(name)
         })
     })
 }
@@ -239,28 +253,34 @@ impl Speech {
         }
     }
 
-    fn voice(&self, russian: bool) -> Result<String, String> {
-        let requested = if russian { &self.ru } else { &self.en };
+    fn voice(&self, language: Language) -> Result<String, String> {
+        let requested = match language {
+            Language::Ru => &self.ru,
+            Language::En => &self.en,
+            _ => &self.extra_voice,
+        };
         let voices = captured(
             Command::new("/usr/bin/say").args(["-v", "?"]),
             "macOS voices",
         )?;
-        select_macos_voice(&voices, requested, russian)
+        select_macos_voice(&voices, requested, language)
             .map(str::to_owned)
             .ok_or_else(|| {
                 if !requested.is_empty() {
                     format!("macOS voice {requested:?} is not installed.")
-                } else if russian {
+                } else if language == Language::Ru {
                     "Install the Russian voice Yuri in System Settings → Accessibility → Read & Speak.".into()
-                } else {
+                } else if language == Language::En {
                     "Install a male English voice such as Daniel in System Settings → Accessibility → Read & Speak.".into()
+                } else {
+                    format!("Install a {} system voice in Accessibility → Read & Speak. Set voice in config.conf to select it.", language.code())
                 }
             })
     }
 
     fn play(&self, text: &str, cancel: &AtomicBool) -> Result<(), String> {
         self.target()?;
-        let voice = self.voice(self.russian(text))?;
+        let voice = self.voice(self.detect_language(text))?;
         if cancel.load(Ordering::Relaxed) {
             return Err("Speech cancelled".into());
         }
@@ -320,14 +340,14 @@ impl Speech {
         Ok(self.device.clone())
     }
 
-    fn voice(&self, russian: bool) -> Result<String, String> {
-        let (requested, default) = if russian {
-            (&self.ru, "ru+m3")
-        } else {
-            (&self.en, "en-us+m3")
+    fn voice(&self, language: Language) -> Result<String, String> {
+        let (requested, code) = match language {
+            Language::Ru => (&self.ru, "ru"),
+            Language::En => (&self.en, "en-us"),
+            language => (&self.extra_voice, language.code()),
         };
         Ok(if requested.is_empty() {
-            default.to_owned()
+            format!("{code}+m3")
         } else {
             requested.clone()
         })
@@ -344,7 +364,7 @@ impl Speech {
         }
 
         let device = self.target()?;
-        let voice = self.voice(self.russian(text))?;
+        let voice = self.voice(self.detect_language(text))?;
         if cancel.load(Ordering::Relaxed) {
             return Err("Speech cancelled".into());
         }
@@ -402,12 +422,15 @@ mod tests {
     #[test]
     fn defaults_to_male_voices_only() {
         let voices = "Milena ru_RU # Sample\nSamantha en_US # Sample\nDaniel en_GB # Sample";
-        assert_eq!(select_macos_voice(voices, "", true), None);
-        assert_eq!(select_macos_voice(voices, "", false), Some("Daniel"));
-        assert_eq!(select_macos_voice(voices, "Milena", true), Some("Milena"));
+        assert_eq!(select_macos_voice(voices, "", Language::Ru), None);
+        assert_eq!(select_macos_voice(voices, "", Language::En), Some("Daniel"));
+        assert_eq!(
+            select_macos_voice(voices, "Milena", Language::Ru),
+            Some("Milena")
+        );
         let russian = "Yuri (Enhanced) ru_RU # Sample";
         assert_eq!(
-            select_macos_voice(russian, "", true),
+            select_macos_voice(russian, "", Language::Ru),
             Some("Yuri (Enhanced)")
         );
     }

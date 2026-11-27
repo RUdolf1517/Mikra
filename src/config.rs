@@ -103,11 +103,23 @@ impl std::fmt::Display for Key {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Language {
     Auto,
     Ru,
     En,
+    Extra(&'static str),
+}
+
+impl Language {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Ru => "ru",
+            Self::En => "en",
+            Self::Extra(code) => code,
+        }
+    }
 }
 
 pub struct Config {
@@ -120,6 +132,8 @@ pub struct Config {
     pub ru: PathBuf,
     pub en: PathBuf,
     pub phrases: PathBuf,
+    pub dictionary: Option<PathBuf>,
+    pub voice: String,
     triggers: std::collections::HashMap<String, String>,
     pub language: Language,
     pub rate: u32,
@@ -134,6 +148,12 @@ pub struct Paths {
 }
 
 impl Paths {
+    pub fn language_file(&self, code: &str) -> PathBuf {
+        self.config
+            .with_file_name("languages")
+            .join(format!("{code}.txt"))
+    }
+
     pub fn read(&self) -> Result<String, String> {
         match fs::read_to_string(&self.config) {
             Ok(contents) => Ok(contents),
@@ -188,6 +208,8 @@ impl Config {
             ru: paths.data.join("ru.txt"),
             en: paths.data.join("en.txt"),
             phrases: paths.data.join("phrases.txt"),
+            dictionary: None,
+            voice: String::new(),
             triggers: Default::default(),
             language: Language::Auto,
             rate: 175,
@@ -267,12 +289,23 @@ impl Config {
                 "dictionary_ru" => config.ru = path(),
                 "dictionary_en" => config.en = path(),
                 "phrases" => config.phrases = path(),
+                "dictionary" if !value.is_empty() => config.dictionary = Some(path()),
+                "dictionary" => {}
+                "voice" => config.voice = value.into(),
                 "language" => {
                     config.language = match value {
                         "auto" => Language::Auto,
                         "ru" => Language::Ru,
                         "en" => Language::En,
-                        _ => return Err(error("language must be auto, ru or en")),
+                        code => Language::Extra(
+                            crate::languages::PACKS
+                                .iter()
+                                .copied()
+                                .find(|known| *known == code)
+                                .ok_or_else(|| {
+                                    error("language must be auto, ru, en, de, es or fr")
+                                })?,
+                        ),
                     };
                 }
                 "rate" => config.rate = number(80, 450)?,
@@ -293,6 +326,13 @@ impl Config {
                     paths.config.display()
                 ));
             }
+        }
+        if let Language::Extra(code) = config.language {
+            config
+                .dictionary
+                .get_or_insert_with(|| paths.language_file(code));
+        } else {
+            config.dictionary = None;
         }
         Ok(config)
     }

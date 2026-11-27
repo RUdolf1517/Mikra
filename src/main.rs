@@ -1,4 +1,5 @@
 mod config;
+mod languages;
 mod monitor;
 mod speech;
 mod suggest;
@@ -285,12 +286,15 @@ extern "C" fn mikra_tick(state: *mut App) {
 
 fn run() -> Result<(), String> {
     let usage = if cfg!(target_os = "linux") {
-        "Usage: mikra [toggle | check | updates [open | later | skip]]"
+        "Usage: mikra [toggle | check | updates [open | later | skip] | languages]"
     } else {
-        "Usage: mikra [check | updates [open | later | skip]]"
+        "Usage: mikra [check | updates [open | later | skip] | languages]"
     };
     let mut args = std::env::args().skip(1);
     let mode = args.next();
+    if mode.as_deref() == Some("languages") {
+        return languages::command(&Paths::resolve()?, &args.collect::<Vec<_>>());
+    }
     if mode.as_deref() == Some("updates") {
         let action = args.next();
         if args.next().is_some() {

@@ -67,3 +67,6 @@ Mikra defaults to male voices. On macOS, download **Yuri** for Russian in [Acces
 For a size check, run `wc -c < target/release/mikra`. Installed speech engines, UI libraries, drivers and [dictionaries](data/ATTRIBUTION.md) are separate from the executable.
 
 **Updates.** Run `mikra updates` to check manually or set `update_interval_hours` to 1–168 to enable background checks. Use `mikra updates open` for the changelog and archive, `mikra updates later` to pause reminders for 24 hours or `mikra updates skip` to skip the current release. Checks use `curl`.
+
+
+**Additional languages.** Run `mikra languages` to list available packs. Install or refresh German, Spanish or French with `mikra languages install de` (or `es`, `fr`), then set `language = de` and restart. Set `dictionary` to use your own UTF-8 word list and `voice` to pick an installed voice. Use `mikra languages remove de` to remove the downloaded list. The lists are adapted from [FrequencyWords](https://github.com/hermitdave/FrequencyWords/tree/525f9b560de45753a5ea01069454e72e9aa541c6/content/2018) under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/), shortened to 2,500 entries with counts removed. Installed dictionaries and voices work offline.

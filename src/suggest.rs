@@ -10,6 +10,7 @@ pub struct Dictionary {
     ru: Vec<Entry>,
     en: Vec<Entry>,
     phrases: Vec<Entry>,
+    extra: Option<Vec<Entry>>,
 }
 
 pub struct Suggestion {
@@ -62,6 +63,9 @@ impl Dictionary {
             ru: read(&config.ru, true)?,
             en: read(&config.en, true)?,
             phrases: read(&config.phrases, false)?,
+            extra: config.dictionary.as_ref().map(|path| {
+                read(path, true).map_err(|error| format!("{error}. Install the dictionary with mikra languages install {} or set dictionary.", config.language.code()))
+            }).transpose()?,
         })
     }
 
@@ -115,9 +119,53 @@ impl Dictionary {
             }
         }
 
+        if let Some(extra) = &self.extra {
+            let samples = match language.code() {
+                "de" => [
+                    "Hallo!",
+                    "Guten Tag!",
+                    "Einen Moment.",
+                    "Danke!",
+                    "Ja.",
+                    "Nein.",
+                    "Ich höre Sie.",
+                    "Bitte wiederholen.",
+                    "Bis später!",
+                ],
+                "es" => [
+                    "¡Hola!",
+                    "¡Buenos días!",
+                    "Un momento.",
+                    "¡Gracias!",
+                    "Sí.",
+                    "No.",
+                    "Te oigo.",
+                    "Repite, por favor.",
+                    "¡Hasta luego!",
+                ],
+                _ => [
+                    "Bonjour !",
+                    "Bonsoir !",
+                    "Un instant.",
+                    "Merci !",
+                    "Oui.",
+                    "Non.",
+                    "Je vous entends.",
+                    "Pouvez-vous répéter ?",
+                    "À bientôt !",
+                ],
+            };
+            for phrase in extra.iter().map(|entry| entry.text.as_str()).chain(samples) {
+                push_option(&mut options, phrase.to_owned(), text);
+                if options.len() == limit {
+                    break;
+                }
+            }
+            return options;
+        }
         let russian = match language {
             Language::Ru => true,
-            Language::En => false,
+            Language::En | Language::Extra(_) => false,
             Language::Auto => {
                 !text.chars().any(char::is_alphabetic) || text.chars().any(is_cyrillic)
             }
@@ -202,6 +250,9 @@ impl Dictionary {
         matches
     }
     fn words(&self, prefix: &str) -> &[Entry] {
+        if let Some(extra) = &self.extra {
+            return extra;
+        }
         if prefix.chars().any(is_cyrillic) {
             &self.ru
         } else {
@@ -288,6 +339,7 @@ mod tests {
     #[test]
     fn ranks_phrases_first_and_deduplicates_words() {
         let dictionary = Dictionary {
+            extra: None,
             ru: list("добрый\nДобрый\nдоброго\n", true),
             en: vec![],
             phrases: list("Добрый день!\nдобрый день!\n", false),
@@ -305,6 +357,7 @@ mod tests {
     #[test]
     fn replaces_whole_word_around_utf8_caret() {
         let dictionary = Dictionary {
+            extra: None,
             ru: list("добрый", true),
             en: vec![],
             phrases: vec![],
@@ -318,6 +371,7 @@ mod tests {
     #[test]
     fn options_fill_the_requested_count_for_empty_and_unknown_input() {
         let dictionary = Dictionary {
+            extra: None,
             ru: vec![],
             en: list("help", true),
             phrases: list("Привет!\nHello!\n", false),
