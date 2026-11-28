@@ -520,7 +520,7 @@ fn info() -> Result<(), String> {
     println!("Homepage: https://github.com/RUdolf1517/Mikra");
     println!("License:  MIT");
     println!("Platform: macOS (Apple Silicon) · Fedora x86_64 (KDE Plasma, Wayland)");
-    println!("Speech:   macOS say · Piper neural TTS / eSpeak NG");
+    println!("Speech:   macOS say · Piper neural TTS / RHVoice / eSpeak NG");
     println!();
     println!("Commands: check · updates · languages · voices · settings");
     println!("Flags:    -i/--info · -h/--help · -V/--version · --check-deps");
