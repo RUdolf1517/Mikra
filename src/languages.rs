@@ -1,10 +1,10 @@
 use crate::config::Paths;
 use std::{fs, io::Write, process::Command};
 
-pub const PACKS: &[&str] = &["de", "es", "fr"];
+pub const PACKS: &[&str] = &["de", "es", "fr", "he"];
 
 pub fn command(paths: &Paths, args: &[String]) -> Result<(), String> {
-    let usage = "Usage: mikra languages [install | remove <de | es | fr>]";
+    let usage = "Usage: mikra languages [install | remove <de | es | fr | he>]";
     if args.is_empty() {
         println!("en, ru: bundled");
         for code in PACKS {
@@ -79,9 +79,20 @@ pub fn command(paths: &Paths, args: &[String]) -> Result<(), String> {
         result
     };
     store().map_err(|error| format!("{}: {error}", path.display()))?;
-    println!("Installed {code}. Set language = {code} in config.conf and restart Mikra.");
-    if cfg!(target_os = "macos") {
-        println!("Install the matching system voice in Accessibility → Read & Speak if needed.");
+    if code == "he" {
+        println!(
+            "Installed he. Hebrew works automatically with language = auto, or set language = he in config.conf."
+        );
+        if cfg!(target_os = "macos") {
+            println!("Install the Hebrew system voice if needed: mikra voices install Carmit");
+        }
+    } else {
+        println!("Installed {code}. Set language = {code} in config.conf.");
+        if cfg!(target_os = "macos") {
+            println!(
+                "Install the matching system voice in Accessibility → Read & Speak if needed."
+            );
+        }
     }
     Ok(())
 }

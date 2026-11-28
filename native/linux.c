@@ -57,7 +57,9 @@ static void caret_changed(GObject *editable, GParamSpec *property, gpointer data
 void ui_rows(const char *const *items, size_t count, size_t selected) {
     for (unsigned i = 0; i < row_count; i++) {
         if (i < count) {
-            char *text = g_strconcat(i == selected ? "›  " : "    ", items[i], NULL);
+            char *text = g_strconcat(
+                i == selected ? "\xe2\x81\xa6›  \xe2\x81\xa8" : "\xe2\x81\xa6    \xe2\x81\xa8",
+                items[i], "\xe2\x81\xa9\xe2\x81\xa9", NULL);
             gtk_label_set_text(labels[i], text);
             g_free(text);
             if (i == selected) {
@@ -412,8 +414,8 @@ static gboolean key_pressed(GtkEventControllerKey *controller, guint key, guint 
     }
     if (mikra_key(app_state, key, mods)) return TRUE;
 
-    // Make configured ASCII shortcuts work while the Russian layout is active.
-    if (!(mods & (2 | 4 | 8)) || (key >= 0x21 && key <= 0x7e)) {
+    // Make configured ASCII shortcuts work while a non-Latin layout (such as Russian or Hebrew) is active.
+    if (!(mods & (2 | 4 | 8))) {
         return FALSE;
     }
     GdkDisplay *display = gtk_widget_get_display(gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(controller)));
