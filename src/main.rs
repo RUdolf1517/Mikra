@@ -281,7 +281,7 @@ extern "C" fn mikra_key(state: *mut App, code: u32, mods: u32) -> c_int {
         5 => unsafe { ui_quit() },
         6 => state.toggle_monitor(),
         7 => match open_settings() {
-            Ok(()) => state.notice("Settings opened in your editor."),
+            Ok(()) => unsafe { ui_hide() },
             Err(error) => state.notice(&error),
         },
         _ => unreachable!(),
@@ -461,17 +461,34 @@ fn open_settings() -> Result<(), String> {
         println!("Created configuration file: {}", paths.config.display());
     }
     println!("Opening settings: {}", paths.config.display());
-    let opener = if cfg!(target_os = "macos") {
-        "open"
-    } else {
-        "xdg-open"
-    };
-    let status = Command::new(opener)
-        .arg(&paths.config)
-        .status()
-        .map_err(|error| format!("Could not open the settings file ({opener}): {error}"))?;
-    if !status.success() {
-        return Err(format!("Opening the settings file with {opener} failed."));
+    #[cfg(target_os = "macos")]
+    {
+        let opened = Command::new("/usr/bin/open")
+            .arg("-t")
+            .arg(&paths.config)
+            .status()
+            .map_err(|error| format!("Could not open the settings file (open): {error}"))?;
+        if opened.success() {
+            return Ok(());
+        }
+        let fallback = Command::new("/usr/bin/open")
+            .arg("-e")
+            .arg(&paths.config)
+            .status()
+            .map_err(|error| format!("Could not open the settings file (open): {error}"))?;
+        if !fallback.success() {
+            return Err("Opening the settings file with TextEdit failed.".into());
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let status = Command::new("xdg-open")
+            .arg(&paths.config)
+            .status()
+            .map_err(|error| format!("Could not open the settings file (xdg-open): {error}"))?;
+        if !status.success() {
+            return Err("Opening the settings file with xdg-open failed.".into());
+        }
     }
     Ok(())
 }
