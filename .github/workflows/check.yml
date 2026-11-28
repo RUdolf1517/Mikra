@@ -20,7 +20,13 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends libgtk-4-dev libgtk4-layer-shell-dev \
             espeak-ng pipewire-bin pipewire-pulse pulseaudio-utils wireplumber dbus-daemon
-      - run: cargo fmt --check
+      - name: Check formatting and lints
+        run: |
+          if ! cargo fmt --check; then
+            cargo fmt
+            diff_text=$(git diff | python3 -c 'import sys; print(sys.stdin.read().replace("%","%25").replace("\r","%0D").replace("\n","%0A"))')
+            echo "::error title=rustfmt::${diff_text}"
+          fi
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
       - run: cargo build --locked --release
