@@ -1,9 +1,10 @@
-use crate::config::{Config, Language};
+use crate::config::{Config, Language, Phrase};
 use std::{collections::HashSet, fs, ops::Range, path::Path};
 
 struct Entry {
     text: String,
     key: String,
+    alias: Option<String>,
 }
 
 pub struct Dictionary {
@@ -47,9 +48,35 @@ fn list(lines: &str, words: bool) -> Vec<Entry> {
             seen.insert(key.clone()).then(|| Entry {
                 text: line.into(),
                 key,
+                alias: None,
             })
         })
         .collect()
+}
+
+fn merge_phrases(inline: &[Phrase], file_entries: Vec<Entry>) -> Vec<Entry> {
+    let mut result = Vec::with_capacity(inline.len() + file_entries.len());
+    let mut seen = HashSet::new();
+    for item in inline {
+        let text = item.text.trim();
+        if text.is_empty() {
+            continue;
+        }
+        let key = normalize(text);
+        let alias = item.alias.as_deref().map(normalize);
+        seen.insert(key.clone());
+        result.push(Entry {
+            text: text.into(),
+            key,
+            alias,
+        });
+    }
+    for entry in file_entries {
+        if seen.insert(entry.key.clone()) {
+            result.push(entry);
+        }
+    }
+    result
 }
 
 impl Dictionary {
@@ -62,7 +89,7 @@ impl Dictionary {
         Ok(Self {
             ru: read(&config.ru, true)?,
             en: read(&config.en, true)?,
-            phrases: read(&config.phrases, false)?,
+            phrases: merge_phrases(&config.phrase_entries, read(&config.phrases, false)?),
             extra: config.dictionary.as_ref().map(|path| {
                 read(path, true).map_err(|error| format!("{error}. Install the dictionary with mikra languages install {} or set dictionary.", config.language.code()))
             }).transpose()?,
@@ -211,11 +238,21 @@ impl Dictionary {
     }
 
     pub fn suggest(&self, text: &str, caret: usize, limit: usize) -> Vec<Suggestion> {
-        let mut matches = Vec::with_capacity(limit);
+        let mut matches: Vec<Suggestion> = Vec::with_capacity(limit);
         let phrase_prefix = normalize(text.trim_start());
         if !phrase_prefix.is_empty() {
             for entry in &self.phrases {
-                if entry.key.starts_with(&phrase_prefix) && entry.key != phrase_prefix {
+                let by_text = entry.key.starts_with(&phrase_prefix);
+                let by_alias = entry
+                    .alias
+                    .as_ref()
+                    .is_some_and(|alias| alias.starts_with(&phrase_prefix));
+                if (by_text || by_alias)
+                    && entry.key != phrase_prefix
+                    && !matches
+                        .iter()
+                        .any(|item| normalize(&item.text) == entry.key)
+                {
                     matches.push(Suggestion {
                         text: entry.text.clone(),
                         range: 0..text.len(),
@@ -391,5 +428,34 @@ mod tests {
         assert_eq!(choices[1].text, "help");
         let typo = dictionary.options("hepl", 4, 3, Language::Auto);
         assert_eq!(typo[0].text, "help");
+    }
+
+    #[test]
+    fn inline_phrases_prioritize_and_match_aliases() {
+        let inline = [
+            Phrase {
+                alias: Some("проверка".into()),
+                text: "Секунду, сейчас проверю.".into(),
+            },
+            Phrase {
+                alias: None,
+                text: "Добрый день, коллеги!".into(),
+            },
+        ];
+        let dictionary = Dictionary {
+            extra: None,
+            ru: vec![],
+            en: vec![],
+            phrases: merge_phrases(&inline, list("Добрый день!\n", false)),
+        };
+        let empty = dictionary.options("", 0, 3, Language::Auto);
+        assert_eq!(empty[0].text, "Секунду, сейчас проверю.");
+        assert_eq!(empty[1].text, "Добрый день, коллеги!");
+        assert_eq!(empty[2].text, "Добрый день!");
+
+        let by_alias = dictionary.suggest("пров", "пров".len(), 3);
+        assert_eq!(by_alias[0].text, "Секунду, сейчас проверю.");
+        let full_alias = dictionary.suggest("проверка", "проверка".len(), 3);
+        assert_eq!(full_alias[0].text, "Секунду, сейчас проверю.");
     }
 }
