@@ -49,16 +49,18 @@ test -e $cfg/mikra/config.conf; or install -m 644 packaging/config.conf $cfg/mik
 fish_add_path ~/.local/bin
 ```
 
-3. Enable the PipeWire virtual microphone once, clean up `/tmp`, and verify the setup:
+3. Enable the PipeWire virtual microphone once, download the natural neural voices (`dmitri` + `ryan`), clean up `/tmp`, and start Mikra:
 
 ```fish
 install -m 644 packaging/mikra.pipewire.conf $cfg/pipewire/pipewire.conf.d/90-mikra.conf
 systemctl --user restart pipewire pipewire-pulse wireplumber
 cd ~; rm -rf /tmp/mikra-$tag-fedora-44-x86_64*
+mikra voices install
 mikra check
+mikra
 ```
 
-4. Bind a global shortcut in KDE Plasma: run `realpath ~/.local/bin/mikra` to print the full executable path (`~` is not expanded in Plasma shortcuts), open **System Settings → Keyboard → Shortcuts → Add New → Command or Script**, set the command to `/home/your-user/.local/bin/mikra toggle`, and bind it to `Ctrl+Alt+Space`. The first press starts Mikra and opens the panel; later presses show or hide it. Choose **Mikra Microphone** in your calling or recording app.
+4. Mikra registers `hotkey` from `~/.config/mikra/config.conf` (`Ctrl+Alt+Space` by default) directly with KDE Plasma's global shortcut service (`kglobalaccel`), adds an autostart entry so the shortcut stays active after reboot, and reloads `config.conf` automatically when saved. Choose **Mikra Microphone** in your calling or recording app.
 
 ### Build from source
 
@@ -122,19 +124,19 @@ On Mac keyboards with media keys, use `Fn+F3` to toggle monitoring.
 
 Mikra displays three suggestions by default. Set `suggestions` to a number from 3 to 9 in the config. Prefix matches take priority, followed by close matches for a single typo. Mikra fills any remaining slots with punctuation variants of the draft or ready-to-use phrases.
 
-Edit `$XDG_CONFIG_HOME/mikra/config.conf` (default `~/.config/mikra/config.conf`) and restart Mikra to apply changes. Copy the [example configuration](packaging/config.conf) there if needed. Fedora's global shortcut is managed in Plasma. Relative dictionary and phrase paths are resolved next to the config. Dictionary and phrase files contain one UTF-8 entry per line.
+Edit `$XDG_CONFIG_HOME/mikra/config.conf` (default `~/.config/mikra/config.conf`); saving `config.conf` reloads shortcuts, voices, and phrases automatically. Copy the [example configuration](packaging/config.conf) there if needed. Relative dictionary and phrase paths are resolved next to the config. Dictionary and phrase files contain one UTF-8 entry per line.
 
-Mikra defaults to male voices. On macOS, download **Yuri** for Russian and **Daniel** for English; on Fedora it uses the eSpeak NG male variant `m3`. Set `voice_ru` and `voice_en` in the config to select a specific installed voice.
+Mikra defaults to male voices. On macOS, download **Yuri** for Russian and **Daniel** for English; on Fedora, run `mikra voices install` to download the offline Piper neural speech engine and natural **dmitri** (`ru_RU-dmitri-medium`) + **ryan** (`en_US-ryan-medium`) voices (with `eSpeak NG` kept as an offline fallback). Set `voice_ru` and `voice_en` in `config.conf` to select a specific installed voice (for example `denis`, `ruslan`, `irina`, `alan`, or `lessac` on Fedora).
 
 **Voices.** List what your system provides and install the ones Mikra wants without digging through system panels:
 
 ```sh
-mikra voices                 # list installed voices (say -v '?' on macOS, espeak-ng --voices on Fedora)
-mikra voices install         # macOS: download Yuri (ru) and Daniel (en); Fedora: confirm eSpeak NG
-mikra voices install Yuri    # macOS: download a single voice by name
+mikra voices                 # list installed and available voices
+mikra voices install         # macOS: Yuri + Daniel; Fedora: Piper + dmitri (ru) + ryan (en)
+mikra voices install denis   # download a specific voice by name
 ```
 
-On macOS the download runs through the system speech daemon in the background. If your macOS version does not allow that, Mikra opens **System Settings → Accessibility → Spoken Content** to the voice list. On Fedora, `mikra voices install` checks that `espeak-ng` is present and tells you the `dnf`/`apt` command when it is missing.
+On macOS the download runs through the system speech daemon in the background (or opens **System Settings → Accessibility → Spoken Content** if automatic download is unavailable). On Fedora, `mikra voices install` downloads the standalone Piper neural engine and ONNX voice models into `~/.local/share/mikra/` so speech runs completely offline with natural intonation.
 
 **Saved phrases and triggers.** Add suggestion phrases directly in `config.conf` with `phrase = Добрый день, коллеги!` or `phrase.проверка = Секунду, сейчас проверю.` (typing either the phrase prefix or `проверка` offers the phrase for `Tab` completion, and configured phrases appear first when the panel opens). For one-step spoken shortcuts, add `trigger.пауза = Одну минуту, пожалуйста, я скоро вернусь.` — typing `пауза` previews the prepared text and pressing Enter speaks it directly (case-sensitive, surrounding spaces ignored).
 

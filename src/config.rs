@@ -159,12 +159,22 @@ pub struct Config {
     pub device: String,
 }
 
+#[derive(Clone)]
 pub struct Paths {
     pub config: PathBuf,
     pub data: PathBuf,
 }
 
 impl Paths {
+    #[cfg(target_os = "linux")]
+    pub fn user_data() -> Option<PathBuf> {
+        let home = env::var_os("HOME")?;
+        let data_home = env::var_os("XDG_DATA_HOME")
+            .filter(|path| Path::new(path).is_absolute())
+            .map_or_else(|| Path::new(&home).join(".local/share"), PathBuf::from);
+        Some(data_home.join("mikra"))
+    }
+
     pub fn language_file(&self, code: &str) -> PathBuf {
         self.config
             .with_file_name("languages")

@@ -148,6 +148,14 @@ static OSStatus register_shortcut(unsigned key, unsigned modifiers, UInt32 ident
                                GetApplicationEventTarget(), 0, reference);
 }
 
+int ui_hotkey(unsigned hotkey, unsigned modifiers) {
+    EventHotKeyRef next = NULL;
+    if (register_shortcut(hotkey, modifiers, 1, &next) != noErr) return 0;
+    if (live_hotkey) UnregisterEventHotKey(live_hotkey);
+    live_hotkey = next;
+    return 1;
+}
+
 static OSStatus hotkey_handler(EventHandlerCallRef next, EventRef event, void *context) {
     (void)next;
     (void)context;
@@ -179,7 +187,8 @@ static NSEvent *key_event(NSEvent *event) {
     return key && mikra_key(app_state, key, mods) ? nil : event;
 }
 
-int ui_run(void *state, unsigned width, unsigned rows, unsigned hotkey, unsigned modifiers) {
+int ui_run(void *state, unsigned width, unsigned rows, unsigned hotkey, unsigned modifiers, int background) {
+    (void)background;
     @autoreleasepool {
         app_state = state;
         [NSApplication sharedApplication];

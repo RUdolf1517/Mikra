@@ -4,7 +4,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
-int ui_run(void *state, unsigned width, unsigned rows, unsigned hotkey, unsigned modifiers);
+int ui_run(void *state, unsigned width, unsigned rows, unsigned hotkey, unsigned modifiers, int background);
+int ui_hotkey(unsigned hotkey, unsigned modifiers);
 void ui_rows(const char *const *items, size_t count, size_t selected);
 void ui_status(const char *text);
 void ui_hint(const char *text);
