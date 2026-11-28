@@ -11,11 +11,16 @@ use std::{
     thread,
 };
 
+#[cfg(target_os = "linux")]
+use crate::{config::Paths, voices};
 #[cfg(target_os = "macos")]
 use std::ffi::{c_char, c_int, c_void, CString};
 #[cfg(target_os = "linux")]
 use std::{
+    env,
+    ffi::OsString,
     io::{Read, Write},
+    path::{Path, PathBuf},
     process::{Child, Stdio},
     time::Duration,
 };
@@ -28,6 +33,8 @@ pub struct Speech {
     en: String,
     extra_voice: String,
     device: String,
+    #[cfg(target_os = "linux")]
+    user_data: Option<PathBuf>,
 }
 
 pub struct Job {
@@ -111,6 +118,8 @@ impl Speech {
             en: config.voice_en.clone(),
             extra_voice: config.voice.clone(),
             device: config.device.clone(),
+            #[cfg(target_os = "linux")]
+            user_data: Paths::user_data(),
         }
     }
 
@@ -143,12 +152,7 @@ impl Speech {
             language => std::slice::from_ref(language),
         };
         for &language in languages {
-            let voice = self.voice(language)?;
-            #[cfg(target_os = "linux")]
-            captured(
-                Command::new("espeak-ng").args(["-v", &voice, "-q", "Mikra"]),
-                "eSpeak NG voice",
-            )?;
+            let voice = self.check_voice(language)?;
             println!(
                 "{} voice: {voice}",
                 match language {
@@ -253,6 +257,10 @@ impl Speech {
         self.output_id().map(|device| device.to_string())
     }
 
+    fn check_voice(&self, language: Language) -> Result<String, String> {
+        self.voice(language)
+    }
+
     fn voice(&self, language: Language) -> Result<String, String> {
         let requested = match language {
             Language::Ru => &self.ru,
@@ -319,6 +327,32 @@ impl Speech {
 }
 
 #[cfg(target_os = "linux")]
+enum LinuxEngine {
+    Piper { binary: PathBuf, model: PathBuf },
+    Espeak { voice: String },
+}
+
+#[cfg(target_os = "linux")]
+fn piper_command(binary: &Path) -> Command {
+    let mut command = Command::new(binary);
+    if let Some(dir) = binary.parent().filter(|dir| !dir.as_os_str().is_empty()) {
+        if dir.join("espeak-ng-data").is_dir() || dir.join("libonnxruntime.so").exists() {
+            let mut ld_path = OsString::from(dir.as_os_str());
+            if let Some(existing) = env::var_os("LD_LIBRARY_PATH") {
+                ld_path.push(":");
+                ld_path.push(existing);
+            }
+            command.env("LD_LIBRARY_PATH", ld_path);
+        } else if Path::new("/usr/share/espeak-ng-data").is_dir() {
+            command.args(["--espeak-data", "/usr/share/espeak-ng-data"]);
+        }
+    } else if Path::new("/usr/share/espeak-ng-data").is_dir() {
+        command.args(["--espeak-data", "/usr/share/espeak-ng-data"]);
+    }
+    command
+}
+
+#[cfg(target_os = "linux")]
 impl Speech {
     fn target(&self) -> Result<String, String> {
         let sinks = captured(
@@ -353,63 +387,187 @@ impl Speech {
         Ok(self.device.clone())
     }
 
-    fn voice(&self, language: Language) -> Result<String, String> {
+    fn engine(&self, language: Language) -> Result<LinuxEngine, String> {
         let (requested, code) = match language {
             Language::Ru => (&self.ru, "ru"),
             Language::En => (&self.en, "en-us"),
             language => (&self.extra_voice, language.code()),
         };
-        Ok(if requested.is_empty() {
-            format!("{code}+m3")
+        if let Some(model) =
+            voices::resolve_piper_model(self.user_data.as_deref(), language, requested)?
+        {
+            if let Some(binary) = voices::find_piper_binary(self.user_data.as_deref()) {
+                return Ok(LinuxEngine::Piper { binary, model });
+            }
+            if !requested.is_empty() {
+                return Err(
+                    "Piper neural engine is not installed. Run: mikra voices install".into(),
+                );
+            }
+        }
+        let voice = if requested.is_empty() {
+            code.to_owned()
         } else {
             requested.clone()
-        })
+        };
+        Ok(LinuxEngine::Espeak { voice })
+    }
+
+    fn check_voice(&self, language: Language) -> Result<String, String> {
+        match self.engine(language)? {
+            LinuxEngine::Piper { binary, model } => {
+                let mut check = piper_command(&binary);
+                check.arg("--version");
+                captured(&mut check, "Piper")?;
+                let name = model
+                    .file_stem()
+                    .and_then(|stem| stem.to_str())
+                    .unwrap_or("piper");
+                Ok(format!("{name} (Piper neural)"))
+            }
+            LinuxEngine::Espeak { voice } => {
+                captured(
+                    Command::new("espeak-ng").args(["-v", &voice, "-q", "Mikra"]),
+                    "eSpeak NG voice",
+                )?;
+                Ok(format!(
+                    "{voice} (eSpeak NG — run `mikra voices install` for natural voices)"
+                ))
+            }
+        }
     }
 
     fn play(&self, text: &str, cancel: &AtomicBool) -> Result<(), String> {
         let device = self.target()?;
-        let voice = self.voice(self.detect_language(text))?;
+        let engine = self.engine(self.detect_language(text))?;
         if cancel.load(Ordering::Relaxed) {
             return Err("Speech cancelled".into());
         }
-        let mut command = Command::new("espeak-ng");
-        command.args(["-v", &voice, "-s", &self.rate, "-z", "--stdout"]);
-        // eSpeak's line-by-line reader is limited to 999 bytes per line.
-        let bulk = text.split_whitespace().any(|word| word.len() >= 999);
-        if bulk {
-            command.arg("--stdin");
+        match engine {
+            LinuxEngine::Piper { binary, model } => {
+                self.play_piper(&binary, &model, &device, text, cancel)
+            }
+            LinuxEngine::Espeak { voice } => self.play_espeak(&voice, &device, text, cancel),
         }
-        let mut synth = start(
-            command.stdin(Stdio::piped()).stdout(Stdio::piped()),
-            "eSpeak NG",
-        )?;
+    }
+
+    fn play_piper(
+        &self,
+        binary: &Path,
+        model: &Path,
+        device: &str,
+        text: &str,
+        cancel: &AtomicBool,
+    ) -> Result<(), String> {
+        let rate = voices::model_sample_rate(model).to_string();
+        let wpm: f32 = self.rate.parse().unwrap_or(175.0);
+        let length_scale = format!("{:.2}", (175.0 / wpm).clamp(0.4, 2.2));
+        let mut command = piper_command(binary);
+        command
+            .args(["-q", "-m"])
+            .arg(model)
+            .args(["--length-scale", &length_scale, "--output-raw"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped());
+        let mut synth = start(&mut command, "Piper")?;
+        let mut input = synth.stdin.take().unwrap();
+        let audio = synth.stdout.take().unwrap();
+        let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+
+        thread::scope(|scope| {
+            let feed = match thread::Builder::new()
+                .spawn_scoped(scope, move || -> std::io::Result<()> {
+                    writeln!(input, "{line}")
+                }) {
+                Ok(feed) => feed,
+                Err(error) => {
+                    stop(&mut synth);
+                    return Err(format!("Could not feed speech: {error}"));
+                }
+            };
+            let result = (|| {
+                let mut player = start(
+                    Command::new("pw-play")
+                        .args([
+                            "--raw",
+                            "--rate",
+                            &rate,
+                            "--channels",
+                            "1",
+                            "--format",
+                            "s16",
+                            "--target",
+                            device,
+                            "--properties",
+                            "{ node.dont-fallback = true node.dont-reconnect = true node.dont-move = true }",
+                            "-",
+                        ])
+                        .stdin(audio)
+                        .stdout(Stdio::null()),
+                    "pw-play",
+                )?;
+                wait_for("pw-play", &mut player, cancel)?;
+                wait_for("Piper", &mut synth, cancel)
+            })();
+            if result.is_err() {
+                stop(&mut synth);
+            }
+            let feed = feed
+                .join()
+                .map_err(|_| "The speech input worker failed.".to_owned())?;
+            result.and_then(|()| feed.map_err(|error| format!("Could not feed speech: {error}")))
+        })
+    }
+
+    fn play_espeak(
+        &self,
+        voice: &str,
+        device: &str,
+        text: &str,
+        cancel: &AtomicBool,
+    ) -> Result<(), String> {
+        let mut command = Command::new("espeak-ng");
+        command
+            .args(["-v", voice, "-s", &self.rate, "--stdin", "--stdout"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped());
+        let mut synth = start(&mut command, "eSpeak NG")?;
         let mut input = synth.stdin.take().unwrap();
         let mut audio = synth.stdout.take().unwrap();
 
         thread::scope(|scope| {
-            let feed =
-                match thread::Builder::new().spawn_scoped(scope, move || -> std::io::Result<()> {
-                    if bulk {
-                        writeln!(input, "{text}")?;
-                    } else {
-                        for word in text.split_whitespace() {
-                            writeln!(input, "{word}")?;
-                        }
-                    }
-                    Ok(())
+            let feed = match thread::Builder::new()
+                .spawn_scoped(scope, move || -> std::io::Result<()> {
+                    writeln!(input, "{text}")
                 }) {
-                    Ok(feed) => feed,
-                    Err(error) => {
-                        stop(&mut synth);
-                        return Err(format!("Could not feed speech: {error}"));
-                    }
-                };
+                Ok(feed) => feed,
+                Err(error) => {
+                    stop(&mut synth);
+                    return Err(format!("Could not feed speech: {error}"));
+                }
+            };
             let result = (|| {
                 let rate = wav_rate(&mut audio)?.to_string();
-                let mut player = start(Command::new("pw-play").args([
-                    "--raw", "--rate", &rate, "--channels", "1", "--format", "s16", "--target", &device,
-                    "--properties", "{ node.dont-fallback = true node.dont-reconnect = true node.dont-move = true }", "-",
-                ]).stdin(audio).stdout(Stdio::null()), "pw-play")?;
+                let mut player = start(
+                    Command::new("pw-play")
+                        .args([
+                            "--raw",
+                            "--rate",
+                            &rate,
+                            "--channels",
+                            "1",
+                            "--format",
+                            "s16",
+                            "--target",
+                            device,
+                            "--properties",
+                            "{ node.dont-fallback = true node.dont-reconnect = true node.dont-move = true }",
+                            "-",
+                        ])
+                        .stdin(audio)
+                        .stdout(Stdio::null()),
+                    "pw-play",
+                )?;
                 wait_for("pw-play", &mut player, cancel)?;
                 wait_for("eSpeak NG", &mut synth, cancel)
             })();

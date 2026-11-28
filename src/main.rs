@@ -14,11 +14,20 @@ use std::{
     fs,
     process::{Command, ExitCode},
     sync::mpsc::TryRecvError,
+    time::SystemTime,
 };
 use suggest::{Dictionary, Suggestion};
 
 extern "C" {
-    fn ui_run(state: *mut c_void, width: u32, rows: u32, hotkey: u32, modifiers: u32) -> c_int;
+    fn ui_run(
+        state: *mut c_void,
+        width: u32,
+        rows: u32,
+        hotkey: u32,
+        modifiers: u32,
+        background: c_int,
+    ) -> c_int;
+    fn ui_hotkey(hotkey: u32, modifiers: u32) -> c_int;
     fn ui_rows(items: *const *const c_char, count: usize, selected: usize);
     fn ui_status(text: *const c_char);
     fn ui_hint(text: *const c_char);
@@ -36,6 +45,9 @@ struct Playing {
 }
 
 struct App {
+    paths: Paths,
+    config_mtime: Option<SystemTime>,
+    config_tick: u8,
     config: Config,
     dictionary: Dictionary,
     speech: Speech,
@@ -59,7 +71,61 @@ fn draw_rows<'a>(items: impl Iterator<Item = &'a str>, selected: usize) {
     unsafe { ui_rows(pointers.as_ptr(), pointers.len(), selected) };
 }
 
+fn config_modified(paths: &Paths) -> Option<SystemTime> {
+    fs::metadata(&paths.config)
+        .and_then(|meta| meta.modified())
+        .ok()
+}
+
 impl App {
+    fn update_hint(&self) {
+        let hint = CString::new(format!(
+            "{} settings · {} monitor",
+            self.config.keys[7], self.config.keys[6]
+        ))
+        .unwrap();
+        unsafe { ui_hint(hint.as_ptr()) };
+    }
+
+    fn reload_config_if_changed(&mut self) {
+        let mtime = config_modified(&self.paths);
+        if mtime == self.config_mtime {
+            return;
+        }
+        self.config_mtime = mtime;
+        let next = match Config::load(&self.paths) {
+            Ok(config) => config,
+            Err(error) => {
+                self.notice(&error);
+                return;
+            }
+        };
+        let dictionary = match Dictionary::load(&next) {
+            Ok(dictionary) => dictionary,
+            Err(error) => {
+                self.notice(&error);
+                return;
+            }
+        };
+        let hotkey_changed = next.hotkey != self.config.hotkey;
+        self.speech = Speech::new(&next);
+        self.dictionary = dictionary;
+        self.config = next;
+        self.update_hint();
+        if hotkey_changed
+            && unsafe { ui_hotkey(self.config.hotkey.code, self.config.hotkey.mods) } == 0
+        {
+            self.notice = format!(
+                "Shortcut {} is already in use; change hotkey in config.conf.",
+                self.config.hotkey
+            );
+        } else {
+            self.notice.clear();
+        }
+        self.selected = 0;
+        self.refresh();
+    }
+
     fn update(&mut self, text: &str, caret: usize) {
         if !text.is_char_boundary(caret) || (text == self.text && caret == self.caret) {
             return;
@@ -193,6 +259,10 @@ impl App {
     }
 
     fn poll(&mut self) {
+        self.config_tick = self.config_tick.wrapping_add(1);
+        if self.config_tick & 15 == 0 {
+            self.reload_config_if_changed();
+        }
         if self.updates.poll() {
             self.render_status();
         }
@@ -238,12 +308,14 @@ impl App {
 #[no_mangle]
 extern "C" fn mikra_ready(state: *mut App) {
     let state = unsafe { &mut *state };
-    let hint = CString::new(format!(
-        "{} settings · {} monitor",
-        state.config.keys[7], state.config.keys[6]
-    ))
-    .unwrap();
-    unsafe { ui_hint(hint.as_ptr()) };
+    #[cfg(target_os = "linux")]
+    if unsafe { ui_hotkey(state.config.hotkey.code, state.config.hotkey.mods) } == 0 {
+        state.notice = format!(
+            "Shortcut {} is already in use; change hotkey in config.conf.",
+            state.config.hotkey
+        );
+    }
+    state.update_hint();
     state.refresh();
     if state.config.monitor_on_start {
         state.toggle_monitor();
@@ -307,7 +379,7 @@ fn usage() -> Result<(), String> {
 fn run() -> Result<(), String> {
     let mut args = std::env::args().skip(1);
     let Some(first) = args.next() else {
-        return run_app();
+        return run_app(false);
     };
     match first.as_str() {
         "-i" | "--info" => return info(),
@@ -326,7 +398,8 @@ fn run() -> Result<(), String> {
 
     match first.as_str() {
         "check" if rest.is_empty() => run_check(),
-        "toggle" if cfg!(target_os = "linux") && rest.is_empty() => run_app(),
+        "toggle" if cfg!(target_os = "linux") && rest.is_empty() => run_app(false),
+        "--background" if cfg!(target_os = "linux") && rest.is_empty() => run_app(true),
         "updates" if rest.len() <= 1 => {
             updates::command(&Paths::resolve()?.config, rest.first().map(String::as_str))
         }
@@ -337,13 +410,64 @@ fn run() -> Result<(), String> {
     }
 }
 
-fn run_app() -> Result<(), String> {
+#[cfg(target_os = "linux")]
+fn ensure_desktop_integration(paths: &Paths) {
+    if std::env::var_os("WAYLAND_DISPLAY").is_none() {
+        return;
+    }
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let Some(exe_str) = exe.to_str() else {
+        return;
+    };
+    let quoted = if exe_str.contains([' ', '\t', '"', '\\']) {
+        format!("\"{}\"", exe_str.replace('\\', "\\\\").replace('"', "\\\""))
+    } else {
+        exe_str.to_owned()
+    };
+
+    if let Some(user_data) = Paths::user_data() {
+        if let Some(apps_dir) = user_data.parent().map(|share| share.join("applications")) {
+            let desktop_path = apps_dir.join("io.github.rudolf1517.Mikra.desktop");
+            let desktop = format!(
+                "[Desktop Entry]\nType=Application\nName=Mikra\nComment=Speak typed text into a virtual microphone\nExec={quoted} toggle\nTerminal=false\nStartupNotify=false\nCategories=Utility;AudioVideo;Accessibility;\n"
+            );
+            if fs::read_to_string(&desktop_path).ok().as_deref() != Some(desktop.as_str()) {
+                let _ = fs::create_dir_all(&apps_dir);
+                let _ = fs::write(&desktop_path, desktop);
+            }
+        }
+    }
+
+    if let Some(config_root) = paths.config.parent().and_then(std::path::Path::parent) {
+        let autostart_dir = config_root.join("autostart");
+        let autostart_path = autostart_dir.join("io.github.rudolf1517.Mikra.desktop");
+        if !autostart_path.exists() {
+            let autostart = format!(
+                "[Desktop Entry]\nType=Application\nName=Mikra\nComment=Keep Mikra global shortcut active in the background\nExec={quoted} --background\nTerminal=false\nStartupNotify=false\nX-KDE-autostart-phase=2\n"
+            );
+            let _ = fs::create_dir_all(&autostart_dir);
+            let _ = fs::write(&autostart_path, autostart);
+        }
+    }
+}
+
+fn run_app(background: bool) -> Result<(), String> {
+    #[cfg(not(target_os = "linux"))]
+    let _ = background;
     let paths = Paths::resolve()?;
+    #[cfg(target_os = "linux")]
+    ensure_desktop_integration(&paths);
+    let config_mtime = config_modified(&paths);
     let config = Config::load(&paths)?;
     let dictionary = Dictionary::load(&config)?;
     let speech = Speech::new(&config);
-    let updates = updates::Checker::new(paths.config, config.update_interval_hours);
+    let updates = updates::Checker::new(paths.config.clone(), config.update_interval_hours);
     let mut app = App {
+        paths,
+        config_mtime,
+        config_tick: 0,
         updates,
         config,
         dictionary,
@@ -365,6 +489,7 @@ fn run_app() -> Result<(), String> {
             app.config.suggestions as u32,
             app.config.hotkey.code,
             app.config.hotkey.mods,
+            c_int::from(background),
         )
     };
     app.monitor.shutdown();
@@ -395,7 +520,7 @@ fn info() -> Result<(), String> {
     println!("Homepage: https://github.com/RUdolf1517/Mikra");
     println!("License:  MIT");
     println!("Platform: macOS (Apple Silicon) · Fedora x86_64 (KDE Plasma, Wayland)");
-    println!("Speech:   macOS say · eSpeak NG");
+    println!("Speech:   macOS say · Piper neural TTS / eSpeak NG");
     println!();
     println!("Commands: check · updates · languages · voices · settings");
     println!("Flags:    -i/--info · -h/--help · -V/--version · --check-deps");
@@ -408,7 +533,8 @@ fn help() {
     println!("Commands:");
     println!("  (no args)                        Run Mikra and show the panel");
     println!("  check                            Validate paths, voices and the audio target");
-    println!("  toggle                           Show or hide the panel (Fedora global shortcut)");
+    #[cfg(target_os = "linux")]
+    println!("  toggle                           Show or hide the panel");
     println!("  updates [open|later|skip]       Check or manage release updates");
     println!("  languages [install|remove CODE]  Manage extra language packs (de, es, fr)");
     println!("  voices [list|install NAME...]    List or install speech voices");
