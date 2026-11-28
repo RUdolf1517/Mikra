@@ -87,7 +87,7 @@ mikra voices install Yuri    # macOS: download a single voice by name
 
 On macOS the download runs through the system speech daemon in the background. If your macOS version does not allow that, Mikra opens **System Settings → Accessibility → Spoken Content** to the voice list. On Fedora, `mikra voices install` checks that `espeak-ng` is present and tells you the `dnf`/`apt` command when it is missing.
 
-**Phrase triggers.** Add a line such as `trigger.пауза = Одну минуту, пожалуйста, я скоро вернусь.` to the config and restart. Typing `пауза` previews the prepared text. Press Enter to speak it. Trigger names match the whole input, with case preserved and surrounding spaces ignored.
+**Saved phrases and triggers.** Add suggestion phrases directly in `config.conf` with `phrase = Добрый день, коллеги!` or `phrase.проверка = Секунду, сейчас проверю.` (typing either the phrase prefix or `проверка` offers the phrase for `Tab` completion, and configured phrases appear first when the panel opens). For one-step spoken shortcuts, add `trigger.пауза = Одну минуту, пожалуйста, я скоро вернусь.` — typing `пауза` previews the prepared text and pressing Enter speaks it directly (case-sensitive, surrounding spaces ignored).
 
 **Monitoring.** Press `F3` to hear the virtual microphone through your current system playback device. On macOS, allow microphone access when prompted. On Fedora, monitoring uses `Mikra Microphone` and requires the `mikra_sink` audio target. Choose headphones or speakers as the system output. Monitoring is off at launch unless you set `monitor_on_start = true`.
 

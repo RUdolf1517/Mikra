@@ -132,6 +132,12 @@ impl Language {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Phrase {
+    pub alias: Option<String>,
+    pub text: String,
+}
+
 pub struct Config {
     pub hotkey: Key,
     pub keys: [Key; 8],
@@ -142,6 +148,7 @@ pub struct Config {
     pub ru: PathBuf,
     pub en: PathBuf,
     pub phrases: PathBuf,
+    pub phrase_entries: Vec<Phrase>,
     pub dictionary: Option<PathBuf>,
     pub voice: String,
     triggers: std::collections::HashMap<String, String>,
@@ -227,6 +234,7 @@ impl Config {
             ru: paths.data.join("ru.txt"),
             en: paths.data.join("en.txt"),
             phrases: paths.data.join("phrases.txt"),
+            phrase_entries: Vec::new(),
             dictionary: None,
             voice: String::new(),
             triggers: Default::default(),
@@ -242,6 +250,7 @@ impl Config {
             .into(),
         };
         let mut seen = std::collections::HashSet::new();
+        let mut phrase_names = std::collections::HashSet::new();
         for (index, line) in contents.lines().enumerate() {
             let line = line.trim();
             if line.is_empty() || line.starts_with('#') {
@@ -253,11 +262,35 @@ impl Config {
                 .split_once('=')
                 .ok_or_else(|| error("expected key = value"))?;
             let (key, value) = (key.trim(), value.trim());
-            if !seen.insert(key) {
+            if key != "phrase" && !seen.insert(key) {
                 return Err(error(&format!("duplicate option {key:?}")));
             }
             if key.contains('\0') || value.contains('\0') {
                 return Err(error("unexpected NUL"));
+            }
+            if key == "phrase" {
+                if value.is_empty() {
+                    return Err(error("a phrase must not be empty"));
+                }
+                config.phrase_entries.push(Phrase {
+                    alias: None,
+                    text: value.into(),
+                });
+                continue;
+            }
+            if let Some(name) = key.strip_prefix("phrase.") {
+                let name = name.trim();
+                if name.is_empty() || value.is_empty() {
+                    return Err(error("a phrase name and its text must both be nonempty"));
+                }
+                if !phrase_names.insert(name) {
+                    return Err(error(&format!("duplicate phrase {name:?}")));
+                }
+                config.phrase_entries.push(Phrase {
+                    alias: Some(name.into()),
+                    text: value.into(),
+                });
+                continue;
             }
             if let Some(trigger) = key.strip_prefix("trigger.") {
                 let trigger = trigger.trim();
@@ -420,8 +453,30 @@ mod tests {
             "trigger. = text",
             "trigger.short = ",
             "trigger.short = first\ntrigger. short = another",
+            "phrase =",
+            "phrase. = text",
+            "phrase.short = ",
+            "phrase.short = first\nphrase. short = another",
         ] {
             assert!(Config::parse(&paths, input).is_err(), "{input}");
         }
+        let with_phrases = Config::parse(
+            &paths,
+            "phrase = Добрый день!\nphrase.проверка = Секунду, сейчас проверю.",
+        )
+        .unwrap();
+        assert_eq!(
+            with_phrases.phrase_entries,
+            [
+                Phrase {
+                    alias: None,
+                    text: "Добрый день!".into(),
+                },
+                Phrase {
+                    alias: Some("проверка".into()),
+                    text: "Секунду, сейчас проверю.".into(),
+                },
+            ]
+        );
     }
 }
