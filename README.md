@@ -62,6 +62,41 @@ mikra
 
 4. Mikra registers `hotkey` from `~/.config/mikra/config.conf` (`Ctrl+Alt+Space` by default) directly with KDE Plasma's global shortcut service (`kglobalaccel`), adds an autostart entry so the shortcut stays active after reboot, and reloads `config.conf` automatically when saved. Choose **Mikra Microphone** in your calling or recording app.
 
+### Update
+
+On **Fedora** (`fish`), stop any running instance, install the latest `x86_64` release binary and bundled dictionaries (keeping your `~/.config/mikra/config.conf` intact), ensure the neural voices are installed, and relaunch Mikra:
+
+```fish
+pkill mikra; or true
+
+cd /tmp
+set tag (curl -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/RUdolf1517/Mikra/releases/latest | string replace -r '.*/tag/' '')
+curl -fLO https://github.com/RUdolf1517/Mikra/releases/download/$tag/mikra-$tag-fedora-44-x86_64.tar.gz
+tar -xzf mikra-$tag-fedora-44-x86_64.tar.gz
+
+set -q XDG_DATA_HOME; and set data $XDG_DATA_HOME/mikra; or set data ~/.local/share/mikra
+mkdir -p ~/.local/bin $data
+install -m 755 mikra-$tag-fedora-44-x86_64/mikra ~/.local/bin/mikra
+install -m 644 mikra-$tag-fedora-44-x86_64/data/en.txt mikra-$tag-fedora-44-x86_64/data/ru.txt mikra-$tag-fedora-44-x86_64/data/phrases.txt $data/
+cd ~; rm -rf /tmp/mikra-$tag-fedora-44-x86_64*
+
+mikra voices install
+mikra check
+mikra
+```
+
+If you previously added a manual `mikra toggle` command in **System Settings → Keyboard → Shortcuts** on `v0.4.2` or earlier, remove that manual entry so it does not conflict with the `hotkey` registered automatically from `config.conf`.
+
+On **macOS** (Homebrew), update the tap formula and restart Mikra:
+
+```sh
+pkill mikra || true
+brew update
+brew upgrade RUdolf1517/mikra/mikra
+mikra -V
+mikra
+```
+
 ### Build from source
 
 Build with Rust and Cargo (1.85 or later). On macOS install the Xcode Command Line Tools; on Fedora install `gcc cargo rust gtk4-devel gtk4-layer-shell-devel` in addition to the runtime packages above. From the project directory (POSIX `sh` / `bash`):
