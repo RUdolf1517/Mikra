@@ -4,13 +4,15 @@ mod monitor;
 mod speech;
 mod suggest;
 mod updates;
+mod voices;
 
 use config::{Config, Key, Paths};
 use monitor::{Monitor, Status};
 use speech::{Job, Speech};
 use std::{
     ffi::{c_char, c_int, c_void, CStr, CString},
-    process::ExitCode,
+    fs,
+    process::{Command, ExitCode},
     sync::mpsc::TryRecvError,
 };
 use suggest::{Dictionary, Suggestion};
@@ -236,7 +238,11 @@ impl App {
 #[no_mangle]
 extern "C" fn mikra_ready(state: *mut App) {
     let state = unsafe { &mut *state };
-    let hint = CString::new(format!("{} listen to virtual mic", state.config.keys[6])).unwrap();
+    let hint = CString::new(format!(
+        "{} settings · {} monitor",
+        state.config.keys[7], state.config.keys[6]
+    ))
+    .unwrap();
     unsafe { ui_hint(hint.as_ptr()) };
     state.refresh();
     if state.config.monitor_on_start {
@@ -274,6 +280,10 @@ extern "C" fn mikra_key(state: *mut App, code: u32, mods: u32) -> c_int {
         4 => unsafe { ui_hide() },
         5 => unsafe { ui_quit() },
         6 => state.toggle_monitor(),
+        7 => match open_settings() {
+            Ok(()) => state.notice("Settings opened in your editor."),
+            Err(error) => state.notice(&error),
+        },
         _ => unreachable!(),
     }
     1
@@ -284,49 +294,54 @@ extern "C" fn mikra_tick(state: *mut App) {
     unsafe { &mut *state }.poll();
 }
 
+const USAGE: &str = if cfg!(target_os = "linux") {
+    "Usage: mikra [check | toggle | updates [open|later|skip] | languages | voices | settings] [-i] [-h] [-V] [--check-deps]"
+} else {
+    "Usage: mikra [check | updates [open|later|skip] | languages | voices | settings] [-i] [-h] [-V] [--check-deps]"
+};
+
+fn usage() -> Result<(), String> {
+    Err(USAGE.into())
+}
+
 fn run() -> Result<(), String> {
-    let usage = if cfg!(target_os = "linux") {
-        "Usage: mikra [toggle | check | updates [open | later | skip] | languages]"
-    } else {
-        "Usage: mikra [check | updates [open | later | skip] | languages]"
-    };
     let mut args = std::env::args().skip(1);
-    let mode = args.next();
-    if mode.as_deref() == Some("languages") {
-        return languages::command(&Paths::resolve()?, &args.collect::<Vec<_>>());
-    }
-    if mode.as_deref() == Some("updates") {
-        let action = args.next();
-        if args.next().is_some() {
-            return Err(usage.into());
+    let Some(first) = args.next() else {
+        return run_app();
+    };
+    match first.as_str() {
+        "-i" | "--info" => return info(),
+        "-h" | "--help" | "help" => {
+            help();
+            return Ok(());
         }
-        return updates::command(&Paths::resolve()?.config, action.as_deref());
-    }
-    if args.next().is_some() {
-        return Err(usage.into());
-    }
-    match mode.as_deref() {
-        None | Some("check") => {}
-        Some("toggle") if cfg!(target_os = "linux") => {}
-        Some("--version" | "-V") => {
+        "-V" | "--version" => {
             println!("mikra {}", env!("CARGO_PKG_VERSION"));
             return Ok(());
         }
-        Some("--help" | "-h") => {
-            println!("{usage}");
-            return Ok(());
-        }
-        _ => return Err(usage.into()),
+        "--check-deps" => return check_deps(),
+        _ => {}
     }
+    let rest: Vec<String> = args.collect();
+
+    match first.as_str() {
+        "check" if rest.is_empty() => run_check(),
+        "toggle" if cfg!(target_os = "linux") && rest.is_empty() => run_app(),
+        "updates" if rest.len() <= 1 => {
+            updates::command(&Paths::resolve()?.config, rest.first().map(String::as_str))
+        }
+        "languages" => languages::command(&Paths::resolve()?, &rest),
+        "voices" => voices::command(&rest),
+        "settings" if rest.is_empty() => open_settings(),
+        _ => usage(),
+    }
+}
+
+fn run_app() -> Result<(), String> {
     let paths = Paths::resolve()?;
     let config = Config::load(&paths)?;
     let dictionary = Dictionary::load(&config)?;
     let speech = Speech::new(&config);
-    if mode.as_deref() == Some("check") {
-        println!("Configuration: {}", paths.config.display());
-        println!("Data directory: {}", paths.data.display());
-        return speech.check();
-    }
     let updates = updates::Checker::new(paths.config, config.update_interval_hours);
     let mut app = App {
         updates,
@@ -361,6 +376,104 @@ fn run() -> Result<(), String> {
     } else {
         Err(format!("Could not run the desktop interface ({code})."))
     }
+}
+
+fn run_check() -> Result<(), String> {
+    let paths = Paths::resolve()?;
+    let config = Config::load(&paths)?;
+    let speech = Speech::new(&config);
+    println!("Configuration: {}", paths.config.display());
+    println!("Data directory: {}", paths.data.display());
+    speech.check()
+}
+
+fn info() -> Result<(), String> {
+    println!(
+        "Mikra {} — typed text to speech on a virtual microphone",
+        env!("CARGO_PKG_VERSION")
+    );
+    println!("Homepage: https://github.com/RUdolf1517/Mikra");
+    println!("License:  MIT");
+    println!("Platform: macOS (Apple Silicon) · Fedora x86_64 (KDE Plasma, Wayland)");
+    println!("Speech:   macOS say · eSpeak NG");
+    println!();
+    println!("Commands: check · updates · languages · voices · settings");
+    println!("Flags:    -i/--info · -h/--help · -V/--version · --check-deps");
+    Ok(())
+}
+
+fn help() {
+    println!("{USAGE}");
+    println!();
+    println!("Commands:");
+    println!("  (no args)                        Run Mikra and show the panel");
+    println!("  check                            Validate paths, voices and the audio target");
+    println!("  toggle                           Show or hide the panel (Fedora global shortcut)");
+    println!("  updates [open|later|skip]       Check or manage release updates");
+    println!("  languages [install|remove CODE]  Manage extra language packs (de, es, fr)");
+    println!("  voices [list|install NAME...]    List or install speech voices");
+    println!("  settings                         Open the configuration file in your editor");
+    println!();
+    println!("Flags:");
+    println!("  -i, --info        What Mikra is and what it promises");
+    println!("  -V, --version     Version, one line");
+    println!("  -h, --help        This text");
+    println!("  --check-deps      External programs Mikra needs at run time");
+}
+
+fn check_deps() -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    let needed: &[(&str, &[&str])] = &[("say", &["-v", "?"]), ("curl", &["--version"])];
+    #[cfg(target_os = "linux")]
+    let needed: &[(&str, &[&str])] = &[
+        ("espeak-ng", &["--version"]),
+        ("pw-play", &["--version"]),
+        ("pactl", &["--version"]),
+        ("xdg-open", &["--help"]),
+        ("curl", &["--version"]),
+    ];
+    println!("External programs Mikra uses at run time:");
+    for (program, arguments) in needed {
+        let ok = Command::new(program)
+            .args(*arguments)
+            .output()
+            .is_ok_and(|output| output.status.success());
+        let status = if ok { "ok  " } else { "MISS" };
+        println!("  {status}  {program}");
+    }
+    #[cfg(target_os = "macos")]
+    println!("\nThe BlackHole 2ch virtual audio driver must be installed separately.");
+    #[cfg(target_os = "linux")]
+    println!("\nPipeWire and the Mikra microphone configuration must be enabled separately.");
+    Ok(())
+}
+
+const EXAMPLE_CONFIG: &str = include_str!("../packaging/config.conf");
+
+fn open_settings() -> Result<(), String> {
+    let paths = Paths::resolve()?;
+    if !paths.config.exists() {
+        if let Some(parent) = paths.config.parent() {
+            fs::create_dir_all(parent).map_err(|error| format!("{}: {error}", parent.display()))?;
+        }
+        fs::write(&paths.config, EXAMPLE_CONFIG)
+            .map_err(|error| format!("{}: {error}", paths.config.display()))?;
+        println!("Created configuration file: {}", paths.config.display());
+    }
+    println!("Opening settings: {}", paths.config.display());
+    let opener = if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    let status = Command::new(opener)
+        .arg(&paths.config)
+        .status()
+        .map_err(|error| format!("Could not open the settings file ({opener}): {error}"))?;
+    if !status.success() {
+        return Err(format!("Opening the settings file with {opener} failed."));
+    }
+    Ok(())
 }
 
 fn main() -> ExitCode {

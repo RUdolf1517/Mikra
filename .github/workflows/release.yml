@@ -1,0 +1,107 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v0.4.0)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - name: Ensure GitHub release exists
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          VERSION="${TAG#v}"
+          gh release view "v${VERSION}" >/dev/null 2>&1 ||
+            gh release create "v${VERSION}" --title "Mikra v${VERSION}" --generate-notes
+
+  macos:
+    needs: release
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - name: Build
+        run: cargo build --locked --release
+      - name: Stage and upload
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          VERSION="${TAG#v}"
+          ARCHIVE="mikra-v${VERSION}-macos-arm64"
+          mkdir -p "stage/${ARCHIVE}/data" "stage/${ARCHIVE}/packaging"
+          install -m 755 target/release/mikra "stage/${ARCHIVE}/mikra"
+          codesign --force --sign - "stage/${ARCHIVE}/mikra"
+          install -m 644 data/en.txt data/ru.txt data/phrases.txt data/ATTRIBUTION.md "stage/${ARCHIVE}/data/"
+          install -m 644 packaging/config.conf "stage/${ARCHIVE}/packaging/"
+          install -m 644 README.md LICENSE "stage/${ARCHIVE}/"
+          test "$("stage/${ARCHIVE}/mikra" --version)" = "mikra ${VERSION}"
+          tar -C stage -czf "${ARCHIVE}.tar.gz" "${ARCHIVE}"
+          gh release upload "v${VERSION}" "${ARCHIVE}.tar.gz" --clobber
+
+  fedora:
+    needs: release
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - name: Build in Fedora 44 x86_64
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          VERSION="${TAG#v}"
+          docker run --rm -v "$PWD:/work" -w /work registry.fedoraproject.org/fedora:44 bash -euxc "
+            dnf install -y --setopt=install_weak_deps=False gcc pkgconf-pkg-config gtk4-devel gtk4-layer-shell-devel rust cargo
+            cargo build --locked --release
+            test \"\$(target/release/mikra --version)\" = \"mikra ${VERSION}\"
+            chmod -R a+rX target
+          "
+      - name: Stage and upload
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          VERSION="${TAG#v}"
+          ARCHIVE="mikra-v${VERSION}-fedora-44-x86_64"
+          mkdir -p "stage/${ARCHIVE}/data" "stage/${ARCHIVE}/packaging"
+          install -m 755 target/release/mikra "stage/${ARCHIVE}/mikra"
+          install -m 644 data/en.txt data/ru.txt data/phrases.txt data/ATTRIBUTION.md "stage/${ARCHIVE}/data/"
+          install -m 644 packaging/config.conf packaging/mikra.pipewire.conf "stage/${ARCHIVE}/packaging/"
+          install -m 644 README.md LICENSE "stage/${ARCHIVE}/"
+          tar -C stage -czf "${ARCHIVE}.tar.gz" "${ARCHIVE}"
+          gh release upload "v${VERSION}" "${ARCHIVE}.tar.gz" --clobber
+
+  checksums:
+    needs: [macos, fedora]
+    runs-on: ubuntu-26.04
+    steps:
+      - name: Generate and upload SHA256SUMS
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          VERSION="${TAG#v}"
+          mkdir -p dist
+          gh release download "v${VERSION}" -p "mikra-v${VERSION}-*.tar.gz" --dir dist
+          (cd dist && sha256sum mikra-v${VERSION}-*.tar.gz > SHA256SUMS)
+          cat dist/SHA256SUMS | tee -a "$GITHUB_STEP_SUMMARY"
+          gh release upload "v${VERSION}" dist/SHA256SUMS --clobber

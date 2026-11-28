@@ -44,4 +44,29 @@ int mikra_speak_words(AudioDeviceID device, const char *voice, float rate,
         return 0;
     }
 }
+
+// Trigger an on-demand voice download through the system speech daemon. This is a
+// private NSSpeechSynthesizer method; it is resolved at run time so the binary
+// builds and runs on every macOS version, and Mikra falls back to opening System
+// Settings when the method is unavailable.
+@interface NSSpeechSynthesizer (MikraVoiceDownload)
+- (BOOL)beginDownloadingVoice:(NSString *)voice error:(NSError **)error;
+@end
+
+bool mikra_install_voice(const char *name) {
+    @autoreleasepool {
+        NSString *display = [NSString stringWithUTF8String:name];
+        NSString *identifier = [NSString
+            stringWithFormat:@"com.apple.speech.synthesis.voice.%@",
+                             [display.lowercaseString
+                                 stringByReplacingOccurrencesOfString:@" "
+                                                           withString:@""]];
+        NSSpeechSynthesizer *synth = [[NSSpeechSynthesizer alloc] init];
+        if (![synth respondsToSelector:@selector(beginDownloadingVoice:error:)]) {
+            return false;
+        }
+        NSError *error = nil;
+        return [synth beginDownloadingVoice:identifier error:&error];
+    }
+}
 #pragma clang diagnostic pop
