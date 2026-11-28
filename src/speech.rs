@@ -527,7 +527,14 @@ impl Speech {
                 binary,
                 profile,
                 data_dir,
-            } => self.play_rhvoice(&binary, &profile, data_dir.as_deref(), &device, text, cancel),
+            } => self.play_rhvoice(
+                &binary,
+                &profile,
+                data_dir.as_deref(),
+                &device,
+                text,
+                cancel,
+            ),
             LinuxEngine::Espeak { voice } => self.play_espeak(&voice, &device, text, cancel),
         }
     }
@@ -660,8 +667,9 @@ fn play_wav_stream(
 
     thread::scope(|scope| {
         let feed = match thread::Builder::new()
-            .spawn_scoped(scope, move || -> std::io::Result<()> { writeln!(input, "{text}") })
-        {
+            .spawn_scoped(scope, move || -> std::io::Result<()> {
+                writeln!(input, "{text}")
+            }) {
             Ok(feed) => feed,
             Err(error) => {
                 stop(&mut synth);

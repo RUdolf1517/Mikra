@@ -284,17 +284,15 @@ fn rhvoice_voice_ready(data_dir: &Path, voice: &RhvoiceVoice) -> bool {
             .join("languages")
             .join(voice.lang_dir)
             .join("language.info"),
-    ) && info_ready(
-        &data_dir
-            .join("voices")
-            .join(voice.alias)
-            .join("voice.info"),
-    )
+    ) && info_ready(&data_dir.join("voices").join(voice.alias).join("voice.info"))
 }
 
 #[cfg(target_os = "linux")]
 fn system_rhvoice_has_voice(voice: &RhvoiceVoice) -> bool {
-    for root in ["/usr/share/RHVoice/voices", "/usr/local/share/RHVoice/voices"] {
+    for root in [
+        "/usr/share/RHVoice/voices",
+        "/usr/local/share/RHVoice/voices",
+    ] {
         let Ok(entries) = fs::read_dir(root) else {
             continue;
         };
