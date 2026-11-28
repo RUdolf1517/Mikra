@@ -411,7 +411,58 @@ fn run() -> Result<(), String> {
 }
 
 #[cfg(target_os = "linux")]
+const PIPEWIRE_CONF: &str = include_str!("../packaging/mikra.pipewire.conf");
+
+#[cfg(target_os = "linux")]
+const LEGACY_PIPEWIRE_CONF: &str = r#"context.objects = [
+  { factory = adapter
+    args = {
+      factory.name = support.null-audio-sink
+      node.name = mikra_sink
+      node.description = "Mikra Speech"
+      media.class = "Audio/Sink"
+      audio.position = [ MONO ]
+      priority.session = 1
+    }
+  }
+]
+
+context.modules = [
+  { name = libpipewire-module-loopback
+    args = {
+      audio.position = [ MONO ]
+      capture.props = {
+        node.name = mikra_capture
+        target.object = mikra_sink
+        stream.capture.sink = true
+        node.passive = true
+        node.dont-reconnect = true
+      }
+      playback.props = {
+        node.name = mikra_microphone
+        node.description = "Mikra Microphone"
+        media.class = "Audio/Source"
+        priority.session = 1
+      }
+    }
+  }
+]"#;
+
+#[cfg(target_os = "linux")]
+fn upgrade_legacy_pipewire_conf(paths: &Paths) -> Option<std::path::PathBuf> {
+    let config_root = paths.config.parent()?.parent()?;
+    let conf_path = config_root.join("pipewire/pipewire.conf.d/90-mikra.conf");
+    let existing = fs::read_to_string(&conf_path).ok()?;
+    if existing.trim() != LEGACY_PIPEWIRE_CONF.trim() {
+        return None;
+    }
+    fs::write(&conf_path, PIPEWIRE_CONF).ok()?;
+    Some(conf_path)
+}
+
+#[cfg(target_os = "linux")]
 fn ensure_desktop_integration(paths: &Paths) {
+    let _ = upgrade_legacy_pipewire_conf(paths);
     if std::env::var_os("WAYLAND_DISPLAY").is_none() {
         return;
     }
@@ -505,6 +556,13 @@ fn run_app(background: bool) -> Result<(), String> {
 
 fn run_check() -> Result<(), String> {
     let paths = Paths::resolve()?;
+    #[cfg(target_os = "linux")]
+    if let Some(conf_path) = upgrade_legacy_pipewire_conf(&paths) {
+        println!(
+            "Updated {} — restart PipeWire with: systemctl --user restart pipewire pipewire-pulse wireplumber",
+            conf_path.display()
+        );
+    }
     let config = Config::load(&paths)?;
     let speech = Speech::new(&config);
     println!("Configuration: {}", paths.config.display());
