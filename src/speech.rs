@@ -1,6 +1,6 @@
 use crate::{
     config::{Config, Language},
-    suggest::is_cyrillic,
+    suggest::{is_cyrillic, is_hebrew},
 };
 use std::{
     process::Command,
@@ -31,6 +31,8 @@ pub struct Speech {
     rate: String,
     ru: String,
     en: String,
+    he: String,
+    has_he_pack: bool,
     extra_voice: String,
     device: String,
     #[cfg(target_os = "linux")]
@@ -118,6 +120,8 @@ impl Speech {
             rate: config.rate.to_string(),
             ru: config.voice_ru.clone(),
             en: config.voice_en.clone(),
+            he: config.voice_he.clone(),
+            has_he_pack: config.he.is_some(),
             extra_voice: config.voice.clone(),
             device: config.device.clone(),
             #[cfg(target_os = "linux")]
@@ -129,29 +133,28 @@ impl Speech {
 
     fn detect_language(&self, text: &str) -> Language {
         match self.language {
-            Language::Auto => {
-                let mut ru = 0;
-                let mut en = 0;
-                for character in text.chars().filter(|character| character.is_alphabetic()) {
-                    if is_cyrillic(character) {
-                        ru += 1;
-                    } else {
-                        en += 1;
-                    }
-                }
-                if ru > en {
-                    Language::Ru
-                } else {
-                    Language::En
-                }
-            }
+            Language::Auto => detect_auto_language(text),
             language => language,
+        }
+    }
+
+    fn requested_voice(&self, language: Language) -> &str {
+        match language {
+            Language::Ru => &self.ru,
+            Language::En => &self.en,
+            Language::He if !self.he.is_empty() => &self.he,
+            Language::He if self.language == Language::He => &self.extra_voice,
+            Language::He => "",
+            _ => &self.extra_voice,
         }
     }
 
     pub fn check(&self) -> Result<(), String> {
         let device = self.target()?;
         let languages: &[Language] = match &self.language {
+            Language::Auto if !self.he.is_empty() || self.has_he_pack => {
+                &[Language::Ru, Language::En, Language::He]
+            }
             Language::Auto => &[Language::Ru, Language::En],
             language => std::slice::from_ref(language),
         };
@@ -162,6 +165,7 @@ impl Speech {
                 match language {
                     Language::Ru => "Russian",
                     Language::En => "English",
+                    Language::He => "Hebrew",
                     language => language.code(),
                 }
             );
@@ -207,6 +211,28 @@ impl Speech {
     }
 }
 
+fn detect_auto_language(text: &str) -> Language {
+    let mut ru = 0;
+    let mut en = 0;
+    let mut he = 0;
+    for character in text.chars().filter(|character| character.is_alphabetic()) {
+        if is_hebrew(character) {
+            he += 1;
+        } else if is_cyrillic(character) {
+            ru += 1;
+        } else {
+            en += 1;
+        }
+    }
+    if he > ru && he > en {
+        Language::He
+    } else if ru > en {
+        Language::Ru
+    } else {
+        Language::En
+    }
+}
+
 #[cfg(target_os = "macos")]
 fn select_macos_voice<'list>(
     voices: &'list str,
@@ -227,21 +253,28 @@ fn select_macos_voice<'list>(
     let preferred: &[&str] = match language.code() {
         "ru" => &["Yuri"],
         "en" => &["Daniel", "Alex", "Tom", "Oliver", "Lee", "Fred"],
+        "he" => &["Carmit"],
         "de" => &["Markus", "Yannick"],
         "es" => &["Jorge", "Diego", "Juan"],
         "fr" => &["Thomas", "Nicolas"],
         _ => &[],
     };
-    preferred.iter().find_map(|wanted| {
+    if let Some(found) = preferred.iter().find_map(|wanted| {
         available.clone().find_map(|(name, locale)| {
             let base = name.split_once(" (").map_or(name, |(base, _)| base);
-            (locale
-                .split_once('_')
-                .is_some_and(|(code, _)| code == language.code())
-                && base == *wanted)
+            (locale.split(['_', '-']).next() == Some(language.code()) && base == *wanted)
                 .then_some(name)
         })
-    })
+    }) {
+        return Some(found);
+    }
+    if language == Language::He {
+        let mut rest = available;
+        return rest.find_map(|(name, locale)| {
+            (locale.split(['_', '-']).next() == Some("he")).then_some(name)
+        });
+    }
+    None
 }
 
 #[cfg(target_os = "macos")]
@@ -279,11 +312,7 @@ impl Speech {
     }
 
     fn voice(&self, language: Language) -> Result<String, String> {
-        let requested = match language {
-            Language::Ru => &self.ru,
-            Language::En => &self.en,
-            _ => &self.extra_voice,
-        };
+        let requested = self.requested_voice(language);
         let voices = captured(
             Command::new("/usr/bin/say").args(["-v", "?"]),
             "macOS voices",
@@ -297,6 +326,8 @@ impl Speech {
                     "Install the Russian voice Yuri in System Settings → Accessibility → Read & Speak.".into()
                 } else if language == Language::En {
                     "Install a male English voice such as Daniel in System Settings → Accessibility → Read & Speak.".into()
+                } else if language == Language::He {
+                    "Install the Hebrew voice Carmit with `mikra voices install Carmit` or in System Settings → Accessibility → Read & Speak.".into()
                 } else {
                     format!("Install a {} system voice in Accessibility → Read & Speak. Set voice in config.conf to select it.", language.code())
                 }
@@ -447,10 +478,11 @@ impl Speech {
     }
 
     fn engine(&self, language: Language) -> Result<LinuxEngine, String> {
-        let (requested, code) = match language {
-            Language::Ru => (&self.ru, "ru"),
-            Language::En => (&self.en, "en-us"),
-            language => (&self.extra_voice, language.code()),
+        let requested = self.requested_voice(language);
+        let code = match language {
+            Language::Ru => "ru",
+            Language::En => "en-us",
+            language => language.code(),
         };
         if let Some(model) =
             voices::resolve_piper_model(self.user_data.as_deref(), language, requested)?
@@ -483,7 +515,7 @@ impl Speech {
         let voice = if requested.is_empty() {
             code.to_owned()
         } else {
-            requested.clone()
+            requested.to_owned()
         };
         Ok(LinuxEngine::Espeak { voice })
     }
@@ -541,8 +573,10 @@ impl Speech {
                 )?;
                 let mode = if self.robotic {
                     "eSpeak NG, robotic"
-                } else {
+                } else if voices::has_downloadable_pack(language) {
                     "eSpeak NG — run `mikra voices install` for natural or compact voices"
+                } else {
+                    "eSpeak NG"
                 };
                 Ok(format!("{voice} ({mode})"))
             }
@@ -864,12 +898,22 @@ mod tests {
         assert!(!mikra_loopback_linked(""));
     }
 
+    #[test]
+    fn detects_russian_english_and_hebrew_scripts_in_auto_mode() {
+        assert_eq!(detect_auto_language("Добрый день!"), Language::Ru);
+        assert_eq!(detect_auto_language("Hello there!"), Language::En);
+        assert_eq!(detect_auto_language("שלום, מה נשמע?"), Language::He);
+        assert_eq!(detect_auto_language("שלום OK"), Language::He);
+        assert_eq!(detect_auto_language("12345"), Language::En);
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn defaults_to_male_voices_only() {
         let voices = "Milena ru_RU # Sample\nSamantha en_US # Sample\nDaniel en_GB # Sample";
         assert_eq!(select_macos_voice(voices, "", Language::Ru), None);
         assert_eq!(select_macos_voice(voices, "", Language::En), Some("Daniel"));
+        assert_eq!(select_macos_voice(voices, "", Language::He), None);
         assert_eq!(
             select_macos_voice(voices, "Milena", Language::Ru),
             Some("Milena")
@@ -879,6 +923,8 @@ mod tests {
             select_macos_voice(russian, "", Language::Ru),
             Some("Yuri (Enhanced)")
         );
+        let hebrew = "Carmit he_IL # שלום";
+        assert_eq!(select_macos_voice(hebrew, "", Language::He), Some("Carmit"));
     }
 
     #[test]
@@ -887,7 +933,15 @@ mod tests {
         let config = Config::load(&Paths::resolve().unwrap()).unwrap();
         let speech = Speech::new(&config);
         speech.check().unwrap();
-        for text in ["Добрый день, это тест.", "Hello, this is a test."] {
+        #[cfg(target_os = "linux")]
+        let samples: &[&str] = &[
+            "Добрый день, это тест.",
+            "Hello, this is a test.",
+            "שלום, זו בדיקה.",
+        ];
+        #[cfg(not(target_os = "linux"))]
+        let samples: &[&str] = &["Добрый день, это тест.", "Hello, this is a test."];
+        for &text in samples {
             let job = speech.submit(text.into(), None).unwrap();
             job.result
                 .recv_timeout(Duration::from_secs(10))

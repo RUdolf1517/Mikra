@@ -220,7 +220,7 @@ fn list() -> Result<(), String> {
         println!("  {name:<16} {locale:<8} {}", language_name(locale));
     }
     println!();
-    println!("Mikra defaults: Yuri (ru), Daniel (en).");
+    println!("Mikra defaults: Yuri (ru), Daniel (en), Carmit (he).");
     println!("Install with: mikra voices install Yuri Daniel");
     Ok(())
 }
@@ -449,6 +449,13 @@ fn parse_sample_rate(json: &str) -> Option<u32> {
 }
 
 #[cfg(target_os = "linux")]
+pub fn has_downloadable_pack(language: Language) -> bool {
+    let code = language.code();
+    PIPER_VOICES.iter().any(|voice| voice.lang == code)
+        || RHVOICE_VOICES.iter().any(|voice| voice.lang == code)
+}
+
+#[cfg(target_os = "linux")]
 fn list() -> Result<(), String> {
     let user_data = Paths::user_data();
     let piper_installed = find_piper_binary(user_data.as_deref()).is_some();
@@ -510,7 +517,7 @@ fn list() -> Result<(), String> {
     if let Ok(output) = Command::new("espeak-ng").arg("--version").output() {
         if output.status.success() {
             println!(
-                "\nFallback engine: eSpeak NG (used automatically when no Piper or RHVoice voice is active)."
+                "\nFallback engine: eSpeak NG (used automatically for he and when no Piper or RHVoice voice is active)."
             );
         }
     } else {
@@ -866,6 +873,7 @@ fn language_name(locale: &str) -> &'static str {
     match locale.split('_').next().unwrap_or("") {
         "ru" => "Russian",
         "en" => "English",
+        "he" | "iw" => "Hebrew",
         "de" => "German",
         "es" => "Spanish",
         "fr" => "French",

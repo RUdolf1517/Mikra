@@ -10,6 +10,7 @@ struct Entry {
 pub struct Dictionary {
     ru: Vec<Entry>,
     en: Vec<Entry>,
+    he: Vec<Entry>,
     phrases: Vec<Entry>,
     extra: Option<Vec<Entry>>,
 }
@@ -19,16 +20,49 @@ pub struct Suggestion {
     pub range: Range<usize>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Script {
+    Ru,
+    En,
+    He,
+}
+
 fn normalize(text: &str) -> String {
-    text.to_lowercase().replace('ё', "е")
+    text.chars()
+        .filter(|character| !matches!(character, '\u{0591}'..='\u{05c7}'))
+        .flat_map(char::to_lowercase)
+        .map(|character| match character {
+            'ё' => 'е',
+            '’' | '\u{05f3}' => '\'',
+            other => other,
+        })
+        .collect()
 }
 
 fn is_word(character: char) -> bool {
-    character.is_alphabetic() || matches!(character, '\'' | '’')
+    character.is_alphabetic()
+        || matches!(
+            character,
+            '\'' | '’' | '\u{05f3}' | '\u{05f4}' | '\u{0591}'..='\u{05c7}'
+        )
 }
 
 pub fn is_cyrillic(character: char) -> bool {
     matches!(character, '\u{0400}'..='\u{052f}')
+}
+
+pub fn is_hebrew(character: char) -> bool {
+    matches!(character, '\u{0590}'..='\u{05ff}' | '\u{fb1d}'..='\u{fb4f}')
+}
+
+fn script_of(text: &str) -> Script {
+    if text.chars().any(is_hebrew) {
+        Script::He
+    } else if text.chars().any(is_cyrillic) {
+        Script::Ru
+    } else {
+        Script::En
+    }
 }
 
 fn list(lines: &str, words: bool) -> Vec<Entry> {
@@ -86,13 +120,32 @@ impl Dictionary {
                 .map(|contents| list(&contents, words))
                 .map_err(|error| format!("{}: {error}", path.display()))
         };
+        let he = match &config.he {
+            Some(path) if config.he_required => read(path, true).map_err(|error| {
+                format!(
+                    "{error}. Install the dictionary with mikra languages install he or set dictionary_he."
+                )
+            })?,
+            Some(path) => read(path, true).unwrap_or_default(),
+            None => Vec::new(),
+        };
         Ok(Self {
             ru: read(&config.ru, true)?,
             en: read(&config.en, true)?,
+            he,
             phrases: merge_phrases(&config.phrase_entries, read(&config.phrases, false)?),
-            extra: config.dictionary.as_ref().map(|path| {
-                read(path, true).map_err(|error| format!("{error}. Install the dictionary with mikra languages install {} or set dictionary.", config.language.code()))
-            }).transpose()?,
+            extra: config
+                .dictionary
+                .as_ref()
+                .map(|path| {
+                    read(path, true).map_err(|error| {
+                        format!(
+                            "{error}. Install the dictionary with mikra languages install {} or set dictionary.",
+                            config.language.code()
+                        )
+                    })
+                })
+                .transpose()?,
         })
     }
 
@@ -190,15 +243,22 @@ impl Dictionary {
             }
             return options;
         }
-        let russian = match language {
-            Language::Ru => true,
-            Language::En | Language::Extra(_) => false,
+        let script = match language {
+            Language::Ru => Script::Ru,
+            Language::En | Language::Extra(_) => Script::En,
+            Language::He => Script::He,
             Language::Auto => {
-                !text.chars().any(char::is_alphabetic) || text.chars().any(is_cyrillic)
+                if text.chars().any(is_hebrew) {
+                    Script::He
+                } else if !text.chars().any(char::is_alphabetic) || text.chars().any(is_cyrillic) {
+                    Script::Ru
+                } else {
+                    Script::En
+                }
             }
         };
-        let samples = if russian {
-            [
+        let samples = match script {
+            Script::Ru => [
                 "Привет!",
                 "Добрый день!",
                 "Минуту, пожалуйста.",
@@ -208,9 +268,8 @@ impl Dictionary {
                 "Я вас слышу.",
                 "Повторите, пожалуйста.",
                 "До встречи!",
-            ]
-        } else {
-            [
+            ],
+            Script::En => [
                 "Hello!",
                 "Good afternoon!",
                 "One moment, please.",
@@ -220,12 +279,23 @@ impl Dictionary {
                 "I can hear you.",
                 "Could you repeat that?",
                 "See you later!",
-            ]
+            ],
+            Script::He => [
+                "שלום!",
+                "בוקר טוב!",
+                "רגע אחד, בבקשה.",
+                "תודה!",
+                "כן.",
+                "לא.",
+                "אני שומע אותך.",
+                "אפשר לחזור על זה?",
+                "להתראות!",
+            ],
         };
         for phrase in self
             .phrases
             .iter()
-            .filter(|phrase| phrase.text.chars().any(is_cyrillic) == russian)
+            .filter(|phrase| script_of(&phrase.text) == script)
             .map(|phrase| phrase.text.as_str())
             .chain(samples)
         {
@@ -286,11 +356,14 @@ impl Dictionary {
         }
         matches
     }
+
     fn words(&self, prefix: &str) -> &[Entry] {
         if let Some(extra) = &self.extra {
             return extra;
         }
-        if prefix.chars().any(is_cyrillic) {
+        if prefix.chars().any(is_hebrew) {
+            &self.he
+        } else if prefix.chars().any(is_cyrillic) {
             &self.ru
         } else {
             &self.en
@@ -379,6 +452,7 @@ mod tests {
             extra: None,
             ru: list("добрый\nДобрый\nдоброго\n", true),
             en: vec![],
+            he: vec![],
             phrases: list("Добрый день!\nдобрый день!\n", false),
         };
         let result = dictionary.suggest("Доб", "Доб".len(), 3);
@@ -397,6 +471,7 @@ mod tests {
             extra: None,
             ru: list("добрый", true),
             en: vec![],
+            he: vec![],
             phrases: vec![],
         };
         let mut text = String::from("Очень дохлый пример");
@@ -405,12 +480,14 @@ mod tests {
         text.replace_range(item.range, &item.text);
         assert_eq!(text, "Очень добрый пример");
     }
+
     #[test]
     fn options_fill_the_requested_count_for_empty_and_unknown_input() {
         let dictionary = Dictionary {
             extra: None,
             ru: vec![],
             en: list("help", true),
+            he: vec![],
             phrases: list("Привет!\nHello!\n", false),
         };
         for (text, limit) in [("", 3), ("hel", 3), ("НезнакомоеСлово", 9), (".", 9)]
@@ -446,6 +523,7 @@ mod tests {
             extra: None,
             ru: vec![],
             en: vec![],
+            he: vec![],
             phrases: merge_phrases(&inline, list("Добрый день!\n", false)),
         };
         let empty = dictionary.options("", 0, 3, Language::Auto);
@@ -457,5 +535,34 @@ mod tests {
         assert_eq!(by_alias[0].text, "Секунду, сейчас проверю.");
         let full_alias = dictionary.suggest("проверка", "проверка".len(), 3);
         assert_eq!(full_alias[0].text, "Секунду, сейчас проверю.");
+    }
+
+    #[test]
+    fn completes_hebrew_words_niqqud_geresh_and_phrases() {
+        let dictionary = Dictionary {
+            extra: None,
+            ru: list("привет", true),
+            en: list("hello", true),
+            he: list("שלום\nשלוש\nצ׳אט\nצה״ל\nכֵּן\n", true),
+            phrases: list("Добрый день!\nHello!\nשָׁלוֹם לכולם!\n", false),
+        };
+        let auto_he = dictionary.options("של", "של".len(), 3, Language::Auto);
+        assert_eq!(auto_he[0].text, "שָׁלוֹם לכולם!");
+        assert_eq!(auto_he[1].text, "שלום");
+        assert_eq!(auto_he[2].text, "שלוש");
+
+        let geresh = dictionary.suggest("צ'א", "צ'א".len(), 3);
+        assert_eq!(geresh[0].text, "צ׳אט");
+
+        let gershayim = dictionary.suggest("צה״", "צה״".len(), 3);
+        assert_eq!(gershayim[0].text, "צה״ל");
+
+        let niqqud = dictionary.suggest("כ", "כ".len(), 3);
+        assert_eq!(niqqud[0].text, "כֵּן");
+
+        let empty_he = dictionary.options("", 0, 3, Language::He);
+        assert_eq!(empty_he[0].text, "שָׁלוֹם לכולם!");
+        assert_eq!(empty_he[1].text, "שלום!");
+        assert_eq!(empty_he[2].text, "בוקר טוב!");
     }
 }

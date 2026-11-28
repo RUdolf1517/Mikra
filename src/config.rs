@@ -113,11 +113,12 @@ impl std::fmt::Display for Key {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Language {
     Auto,
     Ru,
     En,
+    He,
     Extra(&'static str),
 }
 
@@ -127,6 +128,7 @@ impl Language {
             Self::Auto => "auto",
             Self::Ru => "ru",
             Self::En => "en",
+            Self::He => "he",
             Self::Extra(code) => code,
         }
     }
@@ -147,6 +149,8 @@ pub struct Config {
     pub suggestions: usize,
     pub ru: PathBuf,
     pub en: PathBuf,
+    pub he: Option<PathBuf>,
+    pub he_required: bool,
     pub phrases: PathBuf,
     pub phrase_entries: Vec<Phrase>,
     pub dictionary: Option<PathBuf>,
@@ -157,6 +161,7 @@ pub struct Config {
     pub robotic: bool,
     pub voice_ru: String,
     pub voice_en: String,
+    pub voice_he: String,
     pub device: String,
 }
 
@@ -244,6 +249,8 @@ impl Config {
             suggestions: MIN_SUGGESTIONS,
             ru: paths.data.join("ru.txt"),
             en: paths.data.join("en.txt"),
+            he: None,
+            he_required: false,
             phrases: paths.data.join("phrases.txt"),
             phrase_entries: Vec::new(),
             dictionary: None,
@@ -254,6 +261,7 @@ impl Config {
             robotic: false,
             voice_ru: String::new(),
             voice_en: String::new(),
+            voice_he: String::new(),
             device: if cfg!(target_os = "macos") {
                 "BlackHole 2ch"
             } else {
@@ -350,9 +358,14 @@ impl Config {
                     config.suggestions =
                         (number(1, MAX_SUGGESTIONS as u32)? as usize).max(MIN_SUGGESTIONS)
                 }
-                "dictionary_ru" | "dictionary_en" | "phrases" if value.is_empty() => {}
+                "dictionary_ru" | "dictionary_en" | "dictionary_he" | "phrases"
+                    if value.is_empty() => {}
                 "dictionary_ru" => config.ru = path(),
                 "dictionary_en" => config.en = path(),
+                "dictionary_he" => {
+                    config.he = Some(path());
+                    config.he_required = true;
+                }
                 "phrases" => config.phrases = path(),
                 "dictionary" if !value.is_empty() => config.dictionary = Some(path()),
                 "dictionary" => {}
@@ -362,13 +375,14 @@ impl Config {
                         "auto" => Language::Auto,
                         "ru" => Language::Ru,
                         "en" => Language::En,
+                        "he" => Language::He,
                         code => Language::Extra(
                             crate::languages::PACKS
                                 .iter()
                                 .copied()
                                 .find(|known| *known == code)
                                 .ok_or_else(|| {
-                                    error("language must be auto, ru, en, de, es or fr")
+                                    error("language must be auto, ru, en, he, de, es or fr")
                                 })?,
                         ),
                     };
@@ -384,6 +398,7 @@ impl Config {
                 "update_interval_hours" => config.update_interval_hours = number(0, 168)?,
                 "voice_ru" => config.voice_ru = value.into(),
                 "voice_en" => config.voice_en = value.into(),
+                "voice_he" => config.voice_he = value.into(),
                 "audio_device" if value.is_empty() => {}
                 "audio_device" => config.device = value.into(),
                 _ => return Err(error(&format!("unknown option {key:?}"))),
@@ -404,12 +419,32 @@ impl Config {
                 ));
             }
         }
-        if let Language::Extra(code) = config.language {
-            config
-                .dictionary
-                .get_or_insert_with(|| paths.language_file(code));
-        } else {
-            config.dictionary = None;
+        match config.language {
+            Language::Extra(code) => {
+                config
+                    .dictionary
+                    .get_or_insert_with(|| paths.language_file(code));
+            }
+            Language::He => {
+                if let Some(custom) = config.dictionary.take() {
+                    config.he = Some(custom);
+                } else if config.he.is_none() {
+                    config.he = Some(paths.language_file("he"));
+                }
+                config.he_required = true;
+            }
+            Language::Auto => {
+                config.dictionary = None;
+                if config.he.is_none() {
+                    let installed = paths.language_file("he");
+                    if installed.is_file() {
+                        config.he = Some(installed);
+                    }
+                }
+            }
+            Language::Ru | Language::En => {
+                config.dictionary = None;
+            }
         }
         Ok(config)
     }
@@ -499,5 +534,36 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn configures_hebrew_in_explicit_and_auto_modes() {
+        let paths = Paths {
+            config: "/config/mikra/config.conf".into(),
+            data: "/share/mikra".into(),
+        };
+        let explicit = Config::parse(&paths, "language = he\nvoice_he = Carmit").unwrap();
+        assert_eq!(explicit.language, Language::He);
+        assert_eq!(
+            explicit.he.as_deref(),
+            Some(Path::new("/config/mikra/languages/he.txt"))
+        );
+        assert!(explicit.he_required);
+        assert_eq!(explicit.voice_he, "Carmit");
+
+        let custom = Config::parse(&paths, "language = he\ndictionary = custom_he.txt").unwrap();
+        assert_eq!(
+            custom.he.as_deref(),
+            Some(Path::new("/config/mikra/custom_he.txt"))
+        );
+        assert!(custom.he_required);
+
+        let auto_custom = Config::parse(&paths, "dictionary_he = words_he.txt").unwrap();
+        assert_eq!(auto_custom.language, Language::Auto);
+        assert_eq!(
+            auto_custom.he.as_deref(),
+            Some(Path::new("/config/mikra/words_he.txt"))
+        );
+        assert!(auto_custom.he_required);
     }
 }

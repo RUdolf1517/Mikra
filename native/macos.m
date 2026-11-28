@@ -68,7 +68,8 @@ void ui_rows(const char *const *items, size_t count, size_t selected) {
         NSTextField *label = labels[i];
         label.hidden = i >= count;
         if (i < count) {
-            label.stringValue = [NSString stringWithFormat:@"%@  %@", i == selected ? @"›" : @" ",
+            label.stringValue = [NSString stringWithFormat:@"\u2066%@  \u2068%@\u2069\u2069",
+                                  i == selected ? @"›" : @" ",
                                   [NSString stringWithUTF8String:items[i]]];
             label.textColor = i == selected ? NSColor.controlAccentColor : NSColor.labelColor;
         }

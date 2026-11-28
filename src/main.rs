@@ -168,12 +168,13 @@ impl App {
         let preview = self.config.trigger_for(&self.text).map(|text| {
             let mut chars = text.chars();
             let mut preview = format!(
-                "Will speak: {}",
+                "Will speak: \u{2068}{}",
                 chars.by_ref().take(160).collect::<String>()
             );
             if chars.next().is_some() {
                 preview.push('…');
             }
+            preview.push('\u{2069}');
             preview
         });
         let update = if self.text.is_empty() && self.playing.is_none() {
@@ -594,7 +595,7 @@ fn help() {
     #[cfg(target_os = "linux")]
     println!("  toggle                           Show or hide the panel");
     println!("  updates [open|later|skip]       Check or manage release updates");
-    println!("  languages [install|remove CODE]  Manage extra language packs (de, es, fr)");
+    println!("  languages [install|remove CODE]  Manage extra language packs (de, es, fr, he)");
     println!("  voices [list|install NAME...]    List or install speech voices");
     println!("  settings                         Open the configuration file in your editor");
     println!();
