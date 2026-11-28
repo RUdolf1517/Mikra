@@ -154,6 +154,7 @@ pub struct Config {
     triggers: std::collections::HashMap<String, String>,
     pub language: Language,
     pub rate: u32,
+    pub robotic: bool,
     pub voice_ru: String,
     pub voice_en: String,
     pub device: String,
@@ -250,6 +251,7 @@ impl Config {
             triggers: Default::default(),
             language: Language::Auto,
             rate: 175,
+            robotic: false,
             voice_ru: String::new(),
             voice_en: String::new(),
             device: if cfg!(target_os = "macos") {
@@ -372,6 +374,13 @@ impl Config {
                     };
                 }
                 "rate" => config.rate = number(80, 450)?,
+                "robotic" => {
+                    config.robotic = match value {
+                        "true" => true,
+                        "false" => false,
+                        _ => return Err(error("robotic must be true or false")),
+                    };
+                }
                 "update_interval_hours" => config.update_interval_hours = number(0, 168)?,
                 "voice_ru" => config.voice_ru = value.into(),
                 "voice_en" => config.voice_en = value.into(),
@@ -418,10 +427,11 @@ mod tests {
         };
         let config = Config::parse(
             &paths,
-            "phrases = custom.txt\naccept = Alt+1\nsettings = F3",
+            "phrases = custom.txt\naccept = Alt+1\nsettings = F3\nrobotic = true",
         )
         .unwrap();
         assert_eq!(config.phrases, Path::new("/config/mikra/custom.txt"));
+        assert!(config.robotic);
         assert_eq!(
             config.keys[2],
             Key {
@@ -441,6 +451,7 @@ mod tests {
             "accept = A",
             "up = Down",
             "rate = 90\nrate = 100",
+            "robotic = maybe",
             "invalid = true",
         ] {
             assert!(Config::parse(&paths, invalid).is_err(), "{invalid}");

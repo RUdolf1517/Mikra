@@ -68,12 +68,91 @@ jobs:
           TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           VERSION="${TAG#v}"
-          docker run --rm -v "$PWD:/work" -w /work registry.fedoraproject.org/fedora:44 bash -euxc "
-            dnf install -y --setopt=install_weak_deps=False gcc pkgconf-pkg-config gtk4-devel gtk4-layer-shell-devel rust cargo
-            cargo build --locked --release
-            test \"\$(target/release/mikra --version)\" = \"mikra ${VERSION}\"
-            chmod -R a+rX target
-          "
+          docker run --rm -i -e VERSION="$VERSION" -v "$PWD:/work" -w /work registry.fedoraproject.org/fedora:44 bash -eux << 'CONTAINER'
+          dnf install -y --setopt=install_weak_deps=False gcc gcc-c++ pkgconf-pkg-config gtk4-devel gtk4-layer-shell-devel rust cargo curl tar python3
+          cargo build --locked --release
+          test "$(target/release/mikra --version)" = "mikra ${VERSION}"
+
+          mkdir -p /tmp/rhv
+          curl -fsSL https://github.com/RHVoice/RHVoice/archive/refs/tags/1.18.5.tar.gz | tar -xz -C /tmp/rhv
+          python3 - << 'PY'
+          import concurrent.futures, glob, os, shutil, subprocess
+
+          os.makedirs("/tmp/rhv/stub/boost/algorithm", exist_ok=True)
+          with open("/tmp/rhv/stub/boost/algorithm/string.hpp", "w", encoding="utf-8") as f:
+              f.write(
+                  "#pragma once\n#include <locale>\n#include <string>\nnamespace boost {\n"
+                  "inline std::string to_lower_copy(std::string s, const std::locale& = std::locale::classic()) {\n"
+                  "    for (char& c : s) if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');\n"
+                  "    return s;\n}\n"
+                  "inline std::string replace_all_copy(std::string s, const std::string& from, const std::string& to) {\n"
+                  "    size_t pos = 0;\n"
+                  "    while ((pos = s.find(from, pos)) != std::string::npos) { s.replace(pos, from.length(), to); pos += to.length(); }\n"
+                  "    return s;\n}\n}\n"
+              )
+
+          root = "/tmp/rhv/RHVoice-1.18.5"
+          os.chdir(root)
+          os.makedirs("build_o", exist_ok=True)
+          os.makedirs("src/include/core", exist_ok=True)
+          with open("src/core/config.h", "w", encoding="utf-8") as f:
+              f.write('#pragma once\n#define DATA_PATH "/usr/share/RHVoice"\n#define CONFIG_PATH "/etc/RHVoice"\n')
+          with open("src/include/core/config.h", "w", encoding="utf-8") as f:
+              f.write('#pragma once\n#define VERSION "1.18.5"\n#define ENABLE_PKG 0\n#define ENABLE_SONIC 0\n')
+
+          c_srcs = sorted(glob.glob("src/hts_engine/HTS_*.c"))
+          core = (
+              "unicode io path fst dtree lts item relation utterance document ini_parser config engine "
+              "params phoneme_set language data_only_language russian english esperanto georgian ukrainian "
+              "macedonian kyrgyz tatar brazilian_portuguese userdict voice hts_engine_impl hts_vocoder_wrapper "
+              "model_answer_cache str_hts_engine_impl hts_engine_call hts_label hts_labeller speech_processor "
+              "limiter bpf equalizer unit_db question_matcher emoji pitch english_id vietnamese"
+          ).split()
+          cpp_srcs = (
+              [f"src/core/{name}.cpp" for name in core]
+              + [f"src/audio/{name}.cpp" for name in ["audio", "file_playback_stream_impl", "playback_stream"]]
+              + ["src/test/test.cpp"]
+          )
+
+          def build_c(src):
+              obj = "build_o/" + os.path.splitext(os.path.basename(src))[0] + ".o"
+              subprocess.run(
+                  ["gcc", "-O2", "-std=c11", "-DRHVOICE=1", '-DPACKAGE="RHVoice"', "-I.", "-Isrc/include", "-Isrc/hts_engine", "-c", src, "-o", obj],
+                  check=True,
+              )
+
+          def build_cpp(src):
+              obj = "build_o/" + os.path.splitext(os.path.basename(src))[0] + ".o"
+              subprocess.run(
+                  [
+                      "g++", "-O2", "-std=c++11", "-include", "cstdint", "-Wno-deprecated-declarations", "-pthread",
+                      "-DRHVOICE=1", '-DPACKAGE="RHVoice"',
+                      "-I/tmp/rhv/stub", "-I.", "-Isrc/include", "-Isrc/hts_engine",
+                      "-Isrc/third-party/rapidxml", "-Isrc/third-party/sonic",
+                      "-Isrc/third-party/tclap", "-Isrc/third-party/utf8",
+                      "-c", src, "-o", obj,
+                  ],
+                  check=True,
+              )
+
+          with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+              list(pool.map(build_c, c_srcs))
+              list(pool.map(build_cpp, cpp_srcs))
+
+          out_dir = "/work/target/rhvoice"
+          os.makedirs(out_dir, exist_ok=True)
+          bin_path = os.path.join(out_dir, "RHVoice-test")
+          subprocess.run(["g++", "-O2", "-pthread", *sorted(glob.glob("build_o/*.o")), "-lrt", "-o", bin_path], check=True)
+          subprocess.run(["strip", bin_path], check=True)
+          ver = subprocess.run([bin_path, "--version"], check=True, capture_output=True, text=True).stdout
+          assert "1.18.5" in ver, ver
+          for item in ["LICENSE.md", "licenses/gpl-2.0.txt", "licenses/gpl-3.0.txt"]:
+              shutil.copy2(item, os.path.join(out_dir, os.path.basename(item)))
+          with open(os.path.join(out_dir, "SOURCE.txt"), "w", encoding="utf-8") as f:
+              f.write("RHVoice 1.18.5 standalone CLI (GPL-2.0+ / LGPL-2.1+)\nSource: https://github.com/RHVoice/RHVoice/releases/tag/1.18.5\n")
+          PY
+          chmod -R a+rX target
+          CONTAINER
       - name: Stage and upload
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -87,7 +166,13 @@ jobs:
           install -m 644 packaging/config.conf packaging/mikra.pipewire.conf "stage/${ARCHIVE}/packaging/"
           install -m 644 README.md LICENSE "stage/${ARCHIVE}/"
           tar -C stage -czf "${ARCHIVE}.tar.gz" "${ARCHIVE}"
-          gh release upload "v${VERSION}" "${ARCHIVE}.tar.gz" --clobber
+
+          mkdir -p stage-rhvoice/rhvoice
+          install -m 755 target/rhvoice/RHVoice-test stage-rhvoice/rhvoice/RHVoice-test
+          install -m 644 target/rhvoice/LICENSE.md target/rhvoice/gpl-2.0.txt target/rhvoice/gpl-3.0.txt target/rhvoice/SOURCE.txt stage-rhvoice/rhvoice/
+          tar -C stage-rhvoice -czf rhvoice-fedora-44-x86_64.tar.gz rhvoice
+
+          gh release upload "v${VERSION}" "${ARCHIVE}.tar.gz" rhvoice-fedora-44-x86_64.tar.gz --clobber
 
   checksums:
     needs: [macos, fedora]
@@ -101,7 +186,7 @@ jobs:
         run: |
           VERSION="${TAG#v}"
           mkdir -p dist
-          gh release download "v${VERSION}" -p "mikra-v${VERSION}-*.tar.gz" --dir dist
-          (cd dist && sha256sum mikra-v${VERSION}-*.tar.gz > SHA256SUMS)
+          gh release download "v${VERSION}" -p "*.tar.gz" --dir dist
+          (cd dist && sha256sum *.tar.gz > SHA256SUMS)
           cat dist/SHA256SUMS | tee -a "$GITHUB_STEP_SUMMARY"
           gh release upload "v${VERSION}" dist/SHA256SUMS --clobber

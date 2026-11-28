@@ -19,7 +19,7 @@ use std::ffi::{c_char, c_int, c_void, CString};
 use std::{
     env,
     ffi::OsString,
-    io::{Read, Write},
+    io::Write,
     path::{Path, PathBuf},
     process::{Child, Stdio},
     time::Duration,
@@ -33,6 +33,8 @@ pub struct Speech {
     en: String,
     extra_voice: String,
     device: String,
+    #[cfg(target_os = "linux")]
+    robotic: bool,
     #[cfg(target_os = "linux")]
     user_data: Option<PathBuf>,
 }
@@ -118,6 +120,8 @@ impl Speech {
             en: config.voice_en.clone(),
             extra_voice: config.voice.clone(),
             device: config.device.clone(),
+            #[cfg(target_os = "linux")]
+            robotic: config.robotic,
             #[cfg(target_os = "linux")]
             user_data: Paths::user_data(),
         }
@@ -328,8 +332,18 @@ impl Speech {
 
 #[cfg(target_os = "linux")]
 enum LinuxEngine {
-    Piper { binary: PathBuf, model: PathBuf },
-    Espeak { voice: String },
+    Piper {
+        binary: PathBuf,
+        model: PathBuf,
+    },
+    Rhvoice {
+        binary: PathBuf,
+        profile: String,
+        data_dir: Option<PathBuf>,
+    },
+    Espeak {
+        voice: String,
+    },
 }
 
 #[cfg(target_os = "linux")]
@@ -348,6 +362,15 @@ fn piper_command(binary: &Path) -> Command {
         }
     } else if Path::new("/usr/share/espeak-ng-data").is_dir() {
         command.args(["--espeak-data", "/usr/share/espeak-ng-data"]);
+    }
+    command
+}
+
+#[cfg(target_os = "linux")]
+fn rhvoice_command(binary: &Path, data_dir: Option<&Path>) -> Command {
+    let mut command = Command::new(binary);
+    if let Some(dir) = data_dir {
+        command.env("RHVOICE_DATA_PATH", dir);
     }
     command
 }
@@ -405,6 +428,22 @@ impl Speech {
                 );
             }
         }
+        if let Some((profile, data_dir)) =
+            voices::resolve_rhvoice(self.user_data.as_deref(), language, requested)?
+        {
+            if let Some(binary) = voices::find_rhvoice_binary(self.user_data.as_deref()) {
+                return Ok(LinuxEngine::Rhvoice {
+                    binary,
+                    profile,
+                    data_dir,
+                });
+            }
+            if !requested.is_empty() {
+                return Err(
+                    "RHVoice engine is not installed. Run: mikra voices install yuriy bdl".into(),
+                );
+            }
+        }
         let voice = if requested.is_empty() {
             code.to_owned()
         } else {
@@ -423,16 +462,53 @@ impl Speech {
                     .file_stem()
                     .and_then(|stem| stem.to_str())
                     .unwrap_or("piper");
-                Ok(format!("{name} (Piper neural)"))
+                let mode = if self.robotic {
+                    "Piper neural, robotic"
+                } else {
+                    "Piper neural"
+                };
+                Ok(format!("{name} ({mode})"))
+            }
+            LinuxEngine::Rhvoice {
+                binary,
+                profile,
+                data_dir,
+            } => {
+                let mut child = rhvoice_command(&binary, data_dir.as_deref())
+                    .args(["-p", &profile, "-o", "-"])
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .spawn()
+                    .map_err(|error| format!("RHVoice: {error}"))?;
+                if let Some(mut stdin) = child.stdin.take() {
+                    let _ = writeln!(stdin, "Mikra");
+                }
+                let output = child
+                    .wait_with_output()
+                    .map_err(|error| format!("RHVoice: {error}"))?;
+                if !output.status.success() || !output.stdout.starts_with(b"RIFF") {
+                    let detail = String::from_utf8_lossy(&output.stderr);
+                    let detail = detail.trim();
+                    return Err(if detail.is_empty() {
+                        format!("RHVoice could not initialize profile {profile:?}.")
+                    } else {
+                        format!("RHVoice ({profile}): {detail}")
+                    });
+                }
+                Ok(format!("{profile} (RHVoice compact)"))
             }
             LinuxEngine::Espeak { voice } => {
                 captured(
                     Command::new("espeak-ng").args(["-v", &voice, "-q", "Mikra"]),
                     "eSpeak NG voice",
                 )?;
-                Ok(format!(
-                    "{voice} (eSpeak NG — run `mikra voices install` for natural voices)"
-                ))
+                let mode = if self.robotic {
+                    "eSpeak NG, robotic"
+                } else {
+                    "eSpeak NG — run `mikra voices install` for natural or compact voices"
+                };
+                Ok(format!("{voice} ({mode})"))
             }
         }
     }
@@ -447,6 +523,18 @@ impl Speech {
             LinuxEngine::Piper { binary, model } => {
                 self.play_piper(&binary, &model, &device, text, cancel)
             }
+            LinuxEngine::Rhvoice {
+                binary,
+                profile,
+                data_dir,
+            } => self.play_rhvoice(
+                &binary,
+                &profile,
+                data_dir.as_deref(),
+                &device,
+                text,
+                cancel,
+            ),
             LinuxEngine::Espeak { voice } => self.play_espeak(&voice, &device, text, cancel),
         }
     }
@@ -466,7 +554,19 @@ impl Speech {
         command
             .args(["-q", "-m"])
             .arg(model)
-            .args(["--length-scale", &length_scale, "--output-raw"])
+            .args(["--length-scale", &length_scale]);
+        if self.robotic {
+            command.args([
+                "--noise-scale",
+                "0",
+                "--noise-w",
+                "0",
+                "--sentence-silence",
+                "0.12",
+            ]);
+        }
+        command
+            .arg("--output-raw")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped());
         let mut synth = start(&mut command, "Piper")?;
@@ -519,6 +619,22 @@ impl Speech {
         })
     }
 
+    fn play_rhvoice(
+        &self,
+        binary: &Path,
+        profile: &str,
+        data_dir: Option<&Path>,
+        device: &str,
+        text: &str,
+        cancel: &AtomicBool,
+    ) -> Result<(), String> {
+        let wpm: f32 = self.rate.parse().unwrap_or(175.0);
+        let rate_percent = ((wpm / 175.0) * 100.0).round().clamp(50.0, 200.0) as u32;
+        let mut command = rhvoice_command(binary, data_dir);
+        command.args(["-p", profile, "-r", &rate_percent.to_string(), "-o", "-"]);
+        play_wav_stream(&mut command, "RHVoice", device, text, cancel)
+    }
+
     fn play_espeak(
         &self,
         voice: &str,
@@ -527,27 +643,42 @@ impl Speech {
         cancel: &AtomicBool,
     ) -> Result<(), String> {
         let mut command = Command::new("espeak-ng");
-        command
-            .args(["-v", voice, "-s", &self.rate, "--stdin", "--stdout"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped());
-        let mut synth = start(&mut command, "eSpeak NG")?;
-        let mut input = synth.stdin.take().unwrap();
-        let mut audio = synth.stdout.take().unwrap();
+        command.args(["-v", voice, "-s", &self.rate]);
+        if self.robotic {
+            command.args(["-p", "38", "-g", "3"]);
+        }
+        command.args(["--stdin", "--stdout"]);
+        play_wav_stream(&mut command, "eSpeak NG", device, text, cancel)
+    }
+}
 
-        thread::scope(|scope| {
-            let feed = match thread::Builder::new()
-                .spawn_scoped(scope, move || -> std::io::Result<()> {
-                    writeln!(input, "{text}")
-                }) {
-                Ok(feed) => feed,
-                Err(error) => {
-                    stop(&mut synth);
-                    return Err(format!("Could not feed speech: {error}"));
-                }
-            };
-            let result = (|| {
-                let rate = wav_rate(&mut audio)?.to_string();
+#[cfg(target_os = "linux")]
+fn play_wav_stream(
+    command: &mut Command,
+    label: &str,
+    device: &str,
+    text: &str,
+    cancel: &AtomicBool,
+) -> Result<(), String> {
+    command.stdin(Stdio::piped()).stdout(Stdio::piped());
+    let mut synth = start(command, label)?;
+    let mut input = synth.stdin.take().unwrap();
+    let mut audio = synth.stdout.take().unwrap();
+
+    thread::scope(|scope| {
+        let feed = match thread::Builder::new()
+            .spawn_scoped(scope, move || -> std::io::Result<()> {
+                writeln!(input, "{text}")
+            }) {
+            Ok(feed) => feed,
+            Err(error) => {
+                stop(&mut synth);
+                return Err(format!("Could not feed speech: {error}"));
+            }
+        };
+        let result = (|| {
+            if let Some(rate) = wav_rate(&mut audio, label)? {
+                let rate = rate.to_string();
                 let mut player = start(
                     Command::new("pw-play")
                         .args([
@@ -569,34 +700,41 @@ impl Speech {
                     "pw-play",
                 )?;
                 wait_for("pw-play", &mut player, cancel)?;
-                wait_for("eSpeak NG", &mut synth, cancel)
-            })();
-            if result.is_err() {
-                stop(&mut synth);
             }
-            let feed = feed
-                .join()
-                .map_err(|_| "The speech input worker failed.".to_owned())?;
-            result.and_then(|()| feed.map_err(|error| format!("Could not feed speech: {error}")))
-        })
-    }
+            wait_for(label, &mut synth, cancel)
+        })();
+        if result.is_err() {
+            stop(&mut synth);
+        }
+        let feed = feed
+            .join()
+            .map_err(|_| "The speech input worker failed.".to_owned())?;
+        result.and_then(|()| feed.map_err(|error| format!("Could not feed speech: {error}")))
+    })
 }
 
-#[cfg(target_os = "linux")]
-fn wav_rate(audio: &mut impl Read) -> Result<u32, String> {
-    // eSpeak writes this fixed 44-byte PCM header before streaming samples.
+#[cfg(any(target_os = "linux", test))]
+fn wav_rate(audio: &mut impl std::io::Read, label: &str) -> Result<Option<u32>, String> {
+    // Both eSpeak NG and RHVoice write a fixed 44-byte mono s16le PCM header before samples.
     let mut header = [0; 44];
-    audio
-        .read_exact(&mut header)
-        .map_err(|error| format!("Could not read eSpeak audio: {error}"))?;
+    let mut read = 0;
+    while read < header.len() {
+        match audio.read(&mut header[read..]) {
+            Ok(0) if read == 0 => return Ok(None),
+            Ok(0) => return Err(format!("{label} returned truncated WAV audio.")),
+            Ok(count) => read += count,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(format!("Could not read {label} audio: {error}")),
+        }
+    }
     if &header[..4] != b"RIFF"
         || &header[8..16] != b"WAVEfmt "
         || &header[16..24] != b"\x10\0\0\0\x01\0\x01\0"
         || &header[32..40] != b"\x02\0\x10\0data"
     {
-        return Err("eSpeak returned an unsupported WAV format.".into());
+        return Err(format!("{label} returned an unsupported WAV format."));
     }
-    Ok(u32::from_le_bytes(header[24..28].try_into().unwrap()))
+    Ok(Some(u32::from_le_bytes(header[24..28].try_into().unwrap())))
 }
 
 #[cfg(test)]
@@ -605,6 +743,21 @@ mod tests {
     use crate::config::Paths;
     #[cfg(target_os = "macos")]
     use std::time::Duration;
+
+    #[test]
+    fn parses_streamed_wav_headers_and_handles_empty_output() {
+        let mut empty = std::io::Cursor::new(Vec::<u8>::new());
+        assert_eq!(wav_rate(&mut empty, "RHVoice").unwrap(), None);
+
+        let mut header = Vec::with_capacity(44);
+        header.extend_from_slice(b"RIFF\x24\xf0\xff\x7fWAVEfmt ");
+        header.extend_from_slice(b"\x10\0\0\0\x01\0\x01\0");
+        header.extend_from_slice(&24000u32.to_le_bytes());
+        header.extend_from_slice(&48000u32.to_le_bytes());
+        header.extend_from_slice(b"\x02\0\x10\0data\0\xf0\xff\x7f");
+        let mut cursor = std::io::Cursor::new(header);
+        assert_eq!(wav_rate(&mut cursor, "RHVoice").unwrap(), Some(24000));
+    }
 
     #[cfg(target_os = "macos")]
     #[test]

@@ -161,17 +161,18 @@ Mikra displays three suggestions by default. Set `suggestions` to a number from 
 
 Edit `$XDG_CONFIG_HOME/mikra/config.conf` (default `~/.config/mikra/config.conf`); saving `config.conf` reloads shortcuts, voices, and phrases automatically. Copy the [example configuration](packaging/config.conf) there if needed. Relative dictionary and phrase paths are resolved next to the config. Dictionary and phrase files contain one UTF-8 entry per line.
 
-Mikra defaults to male voices. On macOS, download **Yuri** for Russian and **Daniel** for English; on Fedora, run `mikra voices install` to download the offline Piper neural speech engine and natural **dmitri** (`ru_RU-dmitri-medium`) + **ryan** (`en_US-ryan-medium`) voices (with `eSpeak NG` kept as an offline fallback). Set `voice_ru` and `voice_en` in `config.conf` to select a specific installed voice (for example `denis`, `ruslan`, `irina`, `alan`, or `lessac` on Fedora).
+Mikra defaults to male voices. On macOS, download **Yuri** for Russian and **Daniel** for English; on Fedora, run `mikra voices install` to download the offline Piper neural speech engine and natural **dmitri** (`ru_RU-dmitri-medium`) + **ryan** (`en_US-ryan-medium`) voices, or run `mikra voices install yuriy bdl` for lightweight compact synthetic **RHVoice** voices (**Yuriy** + **Bdl**, matching the crisp synthetic character of macOS compact Yuri on low-end hardware), with `eSpeak NG` kept as an offline fallback. Set `voice_ru` and `voice_en` in `config.conf` to select a specific installed voice (for example `yuriy` / `bdl`, or `denis`, `ruslan`, `irina`, `alan`, `lessac`), or set `robotic = true` to flatten Piper's neural prosody into a uniform mechanical delivery.
 
 **Voices.** List what your system provides and install the ones Mikra wants without digging through system panels:
 
 ```sh
-mikra voices                 # list installed and available voices
-mikra voices install         # macOS: Yuri + Daniel; Fedora: Piper + dmitri (ru) + ryan (en)
-mikra voices install denis   # download a specific voice by name
+mikra voices                     # list installed and available voices
+mikra voices install             # macOS: Yuri + Daniel; Fedora: Piper + dmitri (ru) + ryan (en)
+mikra voices install yuriy bdl   # Fedora: compact synthetic RHVoice voices (Yuriy + Bdl)
+mikra voices install denis       # download a specific voice by name
 ```
 
-On macOS the download runs through the system speech daemon in the background (or opens **System Settings → Accessibility → Spoken Content** if automatic download is unavailable). On Fedora, `mikra voices install` downloads the standalone Piper neural engine and ONNX voice models into `~/.local/share/mikra/` so speech runs completely offline with natural intonation.
+On macOS the download runs through the system speech daemon in the background (or opens **System Settings → Accessibility → Spoken Content** if automatic download is unavailable). On Fedora, `mikra voices install` downloads standalone speech engines and voice packs into `~/.local/share/mikra/` so speech runs completely offline.
 
 **Saved phrases and triggers.** Add suggestion phrases directly in `config.conf` with `phrase = Добрый день, коллеги!` or `phrase.проверка = Секунду, сейчас проверю.` (typing either the phrase prefix or `проверка` offers the phrase for `Tab` completion, and configured phrases appear first when the panel opens). For one-step spoken shortcuts, add `trigger.пауза = Одну минуту, пожалуйста, я скоро вернусь.` — typing `пауза` previews the prepared text and pressing Enter speaks it directly (case-sensitive, surrounding spaces ignored).
 

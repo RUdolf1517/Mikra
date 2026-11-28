@@ -24,6 +24,17 @@ pub struct PiperVoice {
 }
 
 #[cfg(target_os = "linux")]
+pub struct RhvoiceVoice {
+    pub alias: &'static str,
+    pub profile: &'static str,
+    pub lang: &'static str,
+    pub lang_dir: &'static str,
+    pub repo: &'static str,
+    pub gender: &'static str,
+    pub default_for_lang: bool,
+}
+
+#[cfg(target_os = "linux")]
 pub const PIPER_VOICES: &[PiperVoice] = &[
     PiperVoice {
         alias: "dmitri",
@@ -107,6 +118,82 @@ pub const PIPER_VOICES: &[PiperVoice] = &[
     },
 ];
 
+#[cfg(target_os = "linux")]
+pub const RHVOICE_VOICES: &[RhvoiceVoice] = &[
+    RhvoiceVoice {
+        alias: "yuriy",
+        profile: "Yuriy",
+        lang: "ru",
+        lang_dir: "Russian",
+        repo: "yuriy-rus",
+        gender: "male",
+        default_for_lang: true,
+    },
+    RhvoiceVoice {
+        alias: "aleksandr",
+        profile: "Aleksandr",
+        lang: "ru",
+        lang_dir: "Russian",
+        repo: "aleksandr-rus",
+        gender: "male",
+        default_for_lang: false,
+    },
+    RhvoiceVoice {
+        alias: "aleksandr-hq",
+        profile: "Aleksandr-hq",
+        lang: "ru",
+        lang_dir: "Russian",
+        repo: "aleksandr-hq-rus",
+        gender: "male",
+        default_for_lang: false,
+    },
+    RhvoiceVoice {
+        alias: "pavel",
+        profile: "Pavel",
+        lang: "ru",
+        lang_dir: "Russian",
+        repo: "pavel-rus",
+        gender: "male",
+        default_for_lang: false,
+    },
+    RhvoiceVoice {
+        alias: "artemiy",
+        profile: "Artemiy",
+        lang: "ru",
+        lang_dir: "Russian",
+        repo: "artemiy-rus",
+        gender: "male",
+        default_for_lang: false,
+    },
+    RhvoiceVoice {
+        alias: "bdl",
+        profile: "Bdl",
+        lang: "en",
+        lang_dir: "English",
+        repo: "bdl-eng",
+        gender: "male",
+        default_for_lang: true,
+    },
+    RhvoiceVoice {
+        alias: "slt",
+        profile: "Slt",
+        lang: "en",
+        lang_dir: "English",
+        repo: "slt-eng",
+        gender: "female",
+        default_for_lang: false,
+    },
+    RhvoiceVoice {
+        alias: "rhvoice-alan",
+        profile: "Alan",
+        lang: "en",
+        lang_dir: "English",
+        repo: "alan-eng",
+        gender: "male",
+        default_for_lang: false,
+    },
+];
+
 pub fn command(args: &[String]) -> Result<(), String> {
     match args.first().map(String::as_str) {
         None | Some("list" | "ls") if args.len() <= 1 => list(),
@@ -157,12 +244,69 @@ pub fn find_piper_binary(user_data: Option<&Path>) -> Option<PathBuf> {
 }
 
 #[cfg(target_os = "linux")]
+pub fn find_rhvoice_binary(user_data: Option<&Path>) -> Option<PathBuf> {
+    if let Some(dir) = user_data {
+        let bundled = dir.join("rhvoice/RHVoice-test");
+        if bundled.is_file() {
+            return Some(bundled);
+        }
+    }
+    for candidate in ["RHVoice-test", "rhvoice.test"] {
+        if Command::new(candidate)
+            .arg("--version")
+            .output()
+            .is_ok_and(|output| output.status.success())
+        {
+            return Some(PathBuf::from(candidate));
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "linux")]
 fn model_ready(model: &Path) -> bool {
     let json = PathBuf::from(format!("{}.json", model.display()));
     model.is_file()
         && json.is_file()
         && fs::metadata(model).is_ok_and(|meta| meta.len() > 1024)
         && fs::metadata(&json).is_ok_and(|meta| meta.len() > 16)
+}
+
+#[cfg(target_os = "linux")]
+fn info_ready(path: &Path) -> bool {
+    path.is_file() && fs::metadata(path).is_ok_and(|meta| meta.len() > 8)
+}
+
+#[cfg(target_os = "linux")]
+fn rhvoice_voice_ready(data_dir: &Path, voice: &RhvoiceVoice) -> bool {
+    info_ready(
+        &data_dir
+            .join("languages")
+            .join(voice.lang_dir)
+            .join("language.info"),
+    ) && info_ready(&data_dir.join("voices").join(voice.alias).join("voice.info"))
+}
+
+#[cfg(target_os = "linux")]
+fn system_rhvoice_has_voice(voice: &RhvoiceVoice) -> bool {
+    for root in [
+        "/usr/share/RHVoice/voices",
+        "/usr/local/share/RHVoice/voices",
+    ] {
+        let Ok(entries) = fs::read_dir(root) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else { continue };
+            if (name.eq_ignore_ascii_case(voice.alias) || name.eq_ignore_ascii_case(voice.profile))
+                && info_ready(&entry.path().join("voice.info"))
+            {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 #[cfg(target_os = "linux")]
@@ -231,6 +375,63 @@ pub fn resolve_piper_model(
 }
 
 #[cfg(target_os = "linux")]
+pub fn resolve_rhvoice(
+    user_data: Option<&Path>,
+    language: Language,
+    requested: &str,
+) -> Result<Option<(String, Option<PathBuf>)>, String> {
+    let data_dir = user_data.map(|dir| dir.join("rhvoice/data"));
+    if requested.is_empty() {
+        let Some(dir) = data_dir else {
+            return Ok(None);
+        };
+        let code = language.code();
+        if let Some(voice) = RHVOICE_VOICES
+            .iter()
+            .find(|voice| voice.lang == code && voice.default_for_lang)
+            .filter(|voice| rhvoice_voice_ready(&dir, voice))
+            .or_else(|| {
+                RHVOICE_VOICES
+                    .iter()
+                    .find(|voice| voice.lang == code && rhvoice_voice_ready(&dir, voice))
+            })
+        {
+            return Ok(Some((voice.profile.to_owned(), Some(dir))));
+        }
+        return Ok(None);
+    }
+
+    if let Some(profile) = requested.strip_prefix("rhvoice:") {
+        let profile = profile.trim();
+        if profile.is_empty() {
+            return Err(
+                "Specify a profile name after \"rhvoice:\" (for example rhvoice:Yuriy).".into(),
+            );
+        }
+        let custom_dir = data_dir.filter(|dir| dir.join("languages").is_dir());
+        return Ok(Some((profile.to_owned(), custom_dir)));
+    }
+
+    if let Some(voice) = RHVOICE_VOICES
+        .iter()
+        .find(|voice| voice.alias.eq_ignore_ascii_case(requested))
+    {
+        if let Some(dir) = data_dir.filter(|dir| rhvoice_voice_ready(dir, voice)) {
+            return Ok(Some((voice.profile.to_owned(), Some(dir))));
+        }
+        if system_rhvoice_has_voice(voice) {
+            return Ok(Some((voice.profile.to_owned(), None)));
+        }
+        return Err(format!(
+            "Compact voice {:?} is not installed. Run: mikra voices install {}",
+            voice.alias, voice.alias
+        ));
+    }
+
+    Ok(None)
+}
+
+#[cfg(target_os = "linux")]
 pub fn model_sample_rate(model: &Path) -> u32 {
     let json_path = PathBuf::from(format!("{}.json", model.display()));
     fs::read_to_string(json_path)
@@ -251,7 +452,9 @@ fn parse_sample_rate(json: &str) -> Option<u32> {
 fn list() -> Result<(), String> {
     let user_data = Paths::user_data();
     let piper_installed = find_piper_binary(user_data.as_deref()).is_some();
+    let rhvoice_installed = find_rhvoice_binary(user_data.as_deref()).is_some();
     let voices_dir = user_data.as_deref().map(|dir| dir.join("voices"));
+    let rhvoice_data = user_data.as_deref().map(|dir| dir.join("rhvoice/data"));
 
     println!(
         "Neural voices (Piper engine: {}):",
@@ -272,19 +475,42 @@ fn list() -> Result<(), String> {
             String::new()
         };
         println!(
-            "  {:<10} {:<3} {:<24} {:<7} {state}{default_note}",
+            "  {:<13} {:<3} {:<24} {:<7} {state}{default_note}",
             voice.alias, voice.lang, voice.id, voice.gender
         );
     }
+
+    println!();
+    println!(
+        "Compact synthetic voices (RHVoice engine: {}):",
+        if rhvoice_installed {
+            "installed"
+        } else {
+            "not installed — run `mikra voices install yuriy bdl`"
+        }
+    );
+    for voice in RHVOICE_VOICES {
+        let installed = rhvoice_data
+            .as_ref()
+            .is_some_and(|dir| rhvoice_voice_ready(dir, voice))
+            || system_rhvoice_has_voice(voice);
+        let state = if installed { "installed" } else { "available" };
+        println!(
+            "  {:<13} {:<3} {:<24} {:<7} {state}",
+            voice.alias, voice.lang, voice.profile, voice.gender
+        );
+    }
+
     println!();
     println!("Install natural neural voices: mikra voices install");
-    println!("Install specific voices:       mikra voices install denis alan");
-    println!("Select in config.conf:         voice_ru = denis / voice_en = alan");
+    println!("Install compact Yuri + Bdl:    mikra voices install yuriy bdl");
+    println!("Select in config.conf:         voice_ru = yuriy / voice_en = bdl");
+    println!("Robotic mode for Piper:        robotic = true");
 
     if let Ok(output) = Command::new("espeak-ng").arg("--version").output() {
         if output.status.success() {
             println!(
-                "\nFallback engine: eSpeak NG (used automatically until neural voices are installed)."
+                "\nFallback engine: eSpeak NG (used automatically when no Piper or RHVoice voice is active)."
             );
         }
     } else {
@@ -358,6 +584,47 @@ fn download_to(url: &str, destination: &Path) -> Result<(), String> {
 }
 
 #[cfg(target_os = "linux")]
+fn extract_github_archive(url: &str, destination: &Path) -> Result<(), String> {
+    let parent = destination
+        .parent()
+        .ok_or_else(|| format!("Invalid destination {}", destination.display()))?;
+    fs::create_dir_all(parent).map_err(|error| format!("{}: {error}", parent.display()))?;
+    let pid = std::process::id();
+    let tarball = parent.join(format!(".archive-{pid}.tar.gz"));
+    let staging = parent.join(format!(".staging-{pid}"));
+    let _ = fs::remove_dir_all(&staging);
+    download_to(url, &tarball)?;
+    fs::create_dir_all(&staging).map_err(|error| {
+        let _ = fs::remove_file(&tarball);
+        format!("{}: {error}", staging.display())
+    })?;
+    let extract = Command::new("tar")
+        .arg("-xzf")
+        .arg(&tarball)
+        .arg("--strip-components=1")
+        .arg("-C")
+        .arg(&staging)
+        .status();
+    let _ = fs::remove_file(&tarball);
+    match extract {
+        Ok(status) if status.success() => {}
+        Ok(status) => {
+            let _ = fs::remove_dir_all(&staging);
+            return Err(format!("Extracting {url} failed ({status})."));
+        }
+        Err(error) => {
+            let _ = fs::remove_dir_all(&staging);
+            return Err(format!("Could not run tar: {error}"));
+        }
+    }
+    let _ = fs::remove_dir_all(destination);
+    fs::rename(&staging, destination).map_err(|error| {
+        let _ = fs::remove_dir_all(&staging);
+        format!("{}: {error}", destination.display())
+    })
+}
+
+#[cfg(target_os = "linux")]
 fn ensure_piper_engine(user_data: &Path) -> Result<(), String> {
     if find_piper_binary(Some(user_data)).is_some() {
         return Ok(());
@@ -396,6 +663,48 @@ fn ensure_piper_engine(user_data: &Path) -> Result<(), String> {
 }
 
 #[cfg(target_os = "linux")]
+fn ensure_rhvoice_engine(user_data: &Path) -> Result<(), String> {
+    if find_rhvoice_binary(Some(user_data)).is_some() {
+        return Ok(());
+    }
+    if std::env::consts::ARCH != "x86_64" {
+        return Err(format!(
+            "No prebuilt RHVoice binary for {}. Install `RHVoice-test` in PATH.",
+            std::env::consts::ARCH
+        ));
+    }
+    fs::create_dir_all(user_data).map_err(|error| format!("{}: {error}", user_data.display()))?;
+    let tarball = user_data.join(format!("rhvoice-{}.tar.gz", std::process::id()));
+    let version = env!("CARGO_PKG_VERSION");
+    let versioned = format!(
+        "https://github.com/RUdolf1517/Mikra/releases/download/v{version}/rhvoice-fedora-44-x86_64.tar.gz"
+    );
+    let latest =
+        "https://github.com/RUdolf1517/Mikra/releases/latest/download/rhvoice-fedora-44-x86_64.tar.gz";
+    println!("Downloading compact RHVoice speech engine (~1 MB)...");
+    if download_to(&versioned, &tarball).is_err() {
+        download_to(latest, &tarball)?;
+    }
+
+    let extract = Command::new("tar")
+        .arg("-xzf")
+        .arg(&tarball)
+        .arg("-C")
+        .arg(user_data)
+        .status();
+    let _ = fs::remove_file(&tarball);
+    match extract {
+        Ok(status) if status.success() && user_data.join("rhvoice/RHVoice-test").is_file() => {
+            let dir = user_data.join("rhvoice");
+            println!("RHVoice engine installed in {}", dir.display());
+            Ok(())
+        }
+        Ok(status) => Err(format!("Extracting RHVoice archive failed ({status}).")),
+        Err(error) => Err(format!("Could not run tar: {error}")),
+    }
+}
+
+#[cfg(target_os = "linux")]
 fn install_piper_voice(voices_dir: &Path, voice: &PiperVoice) -> Result<(), String> {
     let onnx = voices_dir.join(format!("{}.onnx", voice.id));
     let json = voices_dir.join(format!("{}.onnx.json", voice.id));
@@ -418,29 +727,121 @@ fn install_piper_voice(voices_dir: &Path, voice: &PiperVoice) -> Result<(), Stri
 }
 
 #[cfg(target_os = "linux")]
+fn install_rhvoice_voice(user_data: &Path, voice: &RhvoiceVoice) -> Result<(), String> {
+    let data_dir = user_data.join("rhvoice/data");
+    let lang_dir = data_dir.join("languages").join(voice.lang_dir);
+    if !info_ready(&lang_dir.join("language.info")) {
+        let lang_url = format!(
+            "https://github.com/RHVoice/{}/archive/HEAD.tar.gz",
+            voice.lang_dir
+        );
+        println!("Downloading RHVoice {} language pack...", voice.lang_dir);
+        extract_github_archive(&lang_url, &lang_dir)?;
+    }
+
+    let voice_dir = data_dir.join("voices").join(voice.alias);
+    if info_ready(&voice_dir.join("voice.info")) {
+        println!("{} ({}): already installed", voice.alias, voice.profile);
+        return Ok(());
+    }
+    let voice_url = format!(
+        "https://github.com/RHVoice/{}/archive/HEAD.tar.gz",
+        voice.repo
+    );
+    println!(
+        "Downloading compact voice {} ({})...",
+        voice.alias, voice.profile
+    );
+    extract_github_archive(&voice_url, &voice_dir)?;
+    if !info_ready(&voice_dir.join("voice.info")) {
+        return Err(format!(
+            "Downloaded {} archive did not contain voice.info.",
+            voice.alias
+        ));
+    }
+    println!("{} ({}): installed", voice.alias, voice.profile);
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+enum InstallTarget {
+    Piper(&'static PiperVoice),
+    Rhvoice(&'static RhvoiceVoice),
+}
+
+#[cfg(target_os = "linux")]
 fn install(names: &[&str]) -> Result<(), String> {
     let user_data = Paths::user_data().ok_or("HOME is unset")?;
-    ensure_piper_engine(&user_data)?;
-    let voices_dir = user_data.join("voices");
-    let targets: &[&str] = if names.is_empty() {
-        &["dmitri", "ryan"]
+    let mut expanded: Vec<&str> = Vec::new();
+    if names.is_empty() {
+        expanded.extend(["dmitri", "ryan"]);
     } else {
-        names
-    };
+        for &name in names {
+            if name.eq_ignore_ascii_case("rhvoice") {
+                expanded.extend(["yuriy", "bdl"]);
+            } else if name.eq_ignore_ascii_case("piper") {
+                expanded.extend(["dmitri", "ryan"]);
+            } else {
+                expanded.push(name);
+            }
+        }
+    }
 
-    for &name in targets {
-        let Some(voice) = PIPER_VOICES.iter().find(|voice| {
+    let mut plan = Vec::with_capacity(expanded.len());
+    for name in expanded {
+        if let Some(voice) = PIPER_VOICES.iter().find(|voice| {
             voice.alias.eq_ignore_ascii_case(name) || voice.id.eq_ignore_ascii_case(name)
-        }) else {
-            let known: Vec<&str> = PIPER_VOICES.iter().map(|voice| voice.alias).collect();
+        }) {
+            plan.push(InstallTarget::Piper(voice));
+        } else if let Some(voice) = RHVOICE_VOICES
+            .iter()
+            .find(|voice| voice.alias.eq_ignore_ascii_case(name))
+        {
+            plan.push(InstallTarget::Rhvoice(voice));
+        } else {
+            let known: Vec<&str> = PIPER_VOICES
+                .iter()
+                .map(|voice| voice.alias)
+                .chain(RHVOICE_VOICES.iter().map(|voice| voice.alias))
+                .collect();
             return Err(format!(
-                "Unknown neural voice {name:?}. Available voices: {}",
+                "Unknown voice {name:?}. Available voices: {}",
                 known.join(", ")
             ));
-        };
-        install_piper_voice(&voices_dir, voice)?;
+        }
     }
-    println!("Done. Mikra will use neural voices automatically.");
+
+    if plan
+        .iter()
+        .any(|target| matches!(target, InstallTarget::Piper(_)))
+    {
+        ensure_piper_engine(&user_data)?;
+    }
+    if plan
+        .iter()
+        .any(|target| matches!(target, InstallTarget::Rhvoice(_)))
+    {
+        ensure_rhvoice_engine(&user_data)?;
+    }
+
+    let voices_dir = user_data.join("voices");
+    let mut installed_rhvoice = false;
+    for target in plan {
+        match target {
+            InstallTarget::Piper(voice) => install_piper_voice(&voices_dir, voice)?,
+            InstallTarget::Rhvoice(voice) => {
+                install_rhvoice_voice(&user_data, voice)?;
+                installed_rhvoice = true;
+            }
+        }
+    }
+    if installed_rhvoice {
+        println!(
+            "Done. Select compact voices in config.conf (for example voice_ru = yuriy and voice_en = bdl)."
+        );
+    } else {
+        println!("Done. Mikra will use neural voices automatically.");
+    }
     Ok(())
 }
 
@@ -502,5 +903,43 @@ mod tests {
         let sample = r#"{"audio": {"sample_rate": 22050, "quality": "medium"}}"#;
         assert_eq!(parse_sample_rate(sample), Some(22050));
         assert_eq!(parse_sample_rate("{}"), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn resolves_rhvoice_profiles_and_installed_packs() {
+        use super::resolve_rhvoice;
+        use crate::config::Language;
+        use std::fs;
+
+        let root = std::env::temp_dir().join(format!("mikra-rhvoice-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let lang_info = root.join("rhvoice/data/languages/Russian/language.info");
+        let voice_info = root.join("rhvoice/data/voices/yuriy/voice.info");
+        fs::create_dir_all(lang_info.parent().unwrap()).unwrap();
+        fs::create_dir_all(voice_info.parent().unwrap()).unwrap();
+        fs::write(&lang_info, "name=Russian\nformat=2\n").unwrap();
+        fs::write(&voice_info, "name=Yuriy\nlanguage=Russian\n").unwrap();
+
+        let resolved = resolve_rhvoice(Some(&root), Language::Ru, "yuriy")
+            .unwrap()
+            .unwrap();
+        assert_eq!(resolved.0, "Yuriy");
+        assert_eq!(resolved.1, Some(root.join("rhvoice/data")));
+
+        let fallback = resolve_rhvoice(Some(&root), Language::Ru, "")
+            .unwrap()
+            .unwrap();
+        assert_eq!(fallback.0, "Yuriy");
+
+        let custom = resolve_rhvoice(Some(&root), Language::Ru, "rhvoice:Yuriy+Bdl")
+            .unwrap()
+            .unwrap();
+        assert_eq!(custom.0, "Yuriy+Bdl");
+
+        assert!(resolve_rhvoice(Some(&root), Language::Ru, "rhvoice:").is_err());
+        assert!(resolve_rhvoice(Some(&root), Language::Ru, "pavel").is_err());
+
+        let _ = fs::remove_dir_all(&root);
     }
 }
