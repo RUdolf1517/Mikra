@@ -65,6 +65,19 @@ jobs:
             sleep .2
           done
           pactl list short sources
+          pw-link -l
+          python3 - <<'PY'
+          import subprocess
+          sources = subprocess.check_output(["pactl", "list", "sources"], text=True)
+          mic_blocks = [b for b in sources.split("Source #") if "Name: mikra_microphone\n" in b]
+          assert len(mic_blocks) == 1, sources
+          assert "HARDWARE" in [l for l in mic_blocks[0].splitlines() if "Flags:" in l][0], mic_blocks[0]
+
+          sinks = subprocess.check_output(["pactl", "list", "sinks"], text=True)
+          sink_blocks = [b for b in sinks.split("Sink #") if "Name: mikra_sink\n" in b]
+          assert len(sink_blocks) == 1, sinks
+          assert "HARDWARE" not in [l for l in sink_blocks[0].splitlines() if "Flags:" in l][0], sink_blocks[0]
+          PY
           target/release/mikra check
           capture_audio() {
             local target=$1 filter=$2 recording=$3 capture

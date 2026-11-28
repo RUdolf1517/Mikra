@@ -74,10 +74,13 @@ set tag (curl -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/RUdol
 curl -fLO https://github.com/RUdolf1517/Mikra/releases/download/$tag/mikra-$tag-fedora-44-x86_64.tar.gz
 tar -xzf mikra-$tag-fedora-44-x86_64.tar.gz
 
+set -q XDG_CONFIG_HOME; and set cfg $XDG_CONFIG_HOME; or set cfg ~/.config
 set -q XDG_DATA_HOME; and set data $XDG_DATA_HOME/mikra; or set data ~/.local/share/mikra
-mkdir -p ~/.local/bin $data
+mkdir -p ~/.local/bin $data $cfg/pipewire/pipewire.conf.d
 install -m 755 mikra-$tag-fedora-44-x86_64/mikra ~/.local/bin/mikra
 install -m 644 mikra-$tag-fedora-44-x86_64/data/en.txt mikra-$tag-fedora-44-x86_64/data/ru.txt mikra-$tag-fedora-44-x86_64/data/phrases.txt $data/
+install -m 644 mikra-$tag-fedora-44-x86_64/packaging/mikra.pipewire.conf $cfg/pipewire/pipewire.conf.d/90-mikra.conf
+systemctl --user restart pipewire pipewire-pulse wireplumber
 cd ~; rm -rf /tmp/mikra-$tag-fedora-44-x86_64*
 
 mikra voices install

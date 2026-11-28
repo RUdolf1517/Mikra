@@ -167,6 +167,19 @@ impl Speech {
             );
         }
         println!("Audio target: {} ({device})", self.device);
+        #[cfg(target_os = "linux")]
+        if self.device == "mikra_sink" {
+            if let Ok(default_sink) = captured(
+                Command::new("pactl").arg("get-default-sink"),
+                "System audio output",
+            ) {
+                if default_sink.trim() == "mikra_sink" {
+                    println!(
+                        "Warning: system output is mikra_sink; select speakers or headphones so desktop audio does not enter Mikra Microphone."
+                    );
+                }
+            }
+        }
         Ok(())
     }
 
@@ -406,6 +419,29 @@ impl Speech {
                         .into(),
                 );
             }
+            if Command::new("pw-link")
+                .arg("--version")
+                .output()
+                .is_ok_and(|output| output.status.success())
+            {
+                let mut linked = false;
+                for attempt in 0..5 {
+                    let links = captured(Command::new("pw-link").arg("-l"), "PipeWire links")?;
+                    if mikra_loopback_linked(&links) {
+                        linked = true;
+                        break;
+                    }
+                    if attempt < 4 {
+                        thread::sleep(Duration::from_millis(50));
+                    }
+                }
+                if !linked {
+                    return Err(
+                        "Mikra Microphone is not linked to mikra_sink. Update 90-mikra.conf and restart PipeWire."
+                            .into(),
+                    );
+                }
+            }
         }
         Ok(self.device.clone())
     }
@@ -547,7 +583,7 @@ impl Speech {
         text: &str,
         cancel: &AtomicBool,
     ) -> Result<(), String> {
-        let rate = voices::model_sample_rate(model).to_string();
+        let sample_rate = voices::model_sample_rate(model);
         let wpm: f32 = self.rate.parse().unwrap_or(175.0);
         let length_scale = format!("{:.2}", (175.0 / wpm).clamp(0.4, 2.2));
         let mut command = piper_command(binary);
@@ -571,7 +607,7 @@ impl Speech {
             .stdout(Stdio::piped());
         let mut synth = start(&mut command, "Piper")?;
         let mut input = synth.stdin.take().unwrap();
-        let audio = synth.stdout.take().unwrap();
+        let mut audio = synth.stdout.take().unwrap();
         let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
 
         thread::scope(|scope| {
@@ -586,27 +622,7 @@ impl Speech {
                 }
             };
             let result = (|| {
-                let mut player = start(
-                    Command::new("pw-play")
-                        .args([
-                            "--raw",
-                            "--rate",
-                            &rate,
-                            "--channels",
-                            "1",
-                            "--format",
-                            "s16",
-                            "--target",
-                            device,
-                            "--properties",
-                            "{ node.dont-fallback = true node.dont-reconnect = true node.dont-move = true }",
-                            "-",
-                        ])
-                        .stdin(audio)
-                        .stdout(Stdio::null()),
-                    "pw-play",
-                )?;
-                wait_for("pw-play", &mut player, cancel)?;
+                stream_to_pw_play(&mut audio, sample_rate, device, cancel)?;
                 wait_for("Piper", &mut synth, cancel)
             })();
             if result.is_err() {
@@ -653,6 +669,82 @@ impl Speech {
 }
 
 #[cfg(target_os = "linux")]
+fn write_silence(output: &mut impl Write, sample_rate: u32, millis: u32) -> std::io::Result<()> {
+    let mut remaining = (sample_rate as usize * millis as usize / 1000) * 2;
+    let zeros = [0u8; 4096];
+    while remaining > 0 {
+        let chunk = remaining.min(zeros.len());
+        output.write_all(&zeros[..chunk])?;
+        remaining -= chunk;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn stream_to_pw_play(
+    audio: &mut impl std::io::Read,
+    sample_rate: u32,
+    device: &str,
+    cancel: &AtomicBool,
+) -> Result<(), String> {
+    let rate = sample_rate.to_string();
+    let mut player = start(
+        Command::new("pw-play")
+            .args([
+                "--raw",
+                "--rate",
+                &rate,
+                "--channels",
+                "1",
+                "--format",
+                "s16",
+                "--latency",
+                "25ms",
+                "--target",
+                device,
+                "--properties",
+                "{ node.dont-fallback = true node.dont-reconnect = true node.dont-move = true }",
+                "-",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null()),
+        "pw-play",
+    )?;
+    let forward = (|| -> Result<(), String> {
+        let mut sink = player.stdin.take().unwrap();
+        write_silence(&mut sink, sample_rate, 60).map_err(|error| format!("pw-play: {error}"))?;
+        let mut buffer = [0u8; 4096];
+        let mut total_bytes = 0usize;
+        loop {
+            if cancel.load(Ordering::Relaxed) {
+                return Err("Speech cancelled".into());
+            }
+            match audio.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(count) => {
+                    sink.write_all(&buffer[..count])
+                        .map_err(|error| format!("pw-play: {error}"))?;
+                    total_bytes = total_bytes.wrapping_add(count);
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(error) => return Err(format!("Could not read speech audio: {error}")),
+            }
+        }
+        if total_bytes & 1 != 0 {
+            sink.write_all(&[0])
+                .map_err(|error| format!("pw-play: {error}"))?;
+        }
+        write_silence(&mut sink, sample_rate, 120).map_err(|error| format!("pw-play: {error}"))?;
+        sink.flush().map_err(|error| format!("pw-play: {error}"))
+    })();
+    if let Err(error) = forward {
+        stop(&mut player);
+        return Err(error);
+    }
+    wait_for("pw-play", &mut player, cancel)
+}
+
+#[cfg(target_os = "linux")]
 fn play_wav_stream(
     command: &mut Command,
     label: &str,
@@ -677,29 +769,8 @@ fn play_wav_stream(
             }
         };
         let result = (|| {
-            if let Some(rate) = wav_rate(&mut audio, label)? {
-                let rate = rate.to_string();
-                let mut player = start(
-                    Command::new("pw-play")
-                        .args([
-                            "--raw",
-                            "--rate",
-                            &rate,
-                            "--channels",
-                            "1",
-                            "--format",
-                            "s16",
-                            "--target",
-                            device,
-                            "--properties",
-                            "{ node.dont-fallback = true node.dont-reconnect = true node.dont-move = true }",
-                            "-",
-                        ])
-                        .stdin(audio)
-                        .stdout(Stdio::null()),
-                    "pw-play",
-                )?;
-                wait_for("pw-play", &mut player, cancel)?;
+            if let Some(sample_rate) = wav_rate(&mut audio, label)? {
+                stream_to_pw_play(&mut audio, sample_rate, device, cancel)?;
             }
             wait_for(label, &mut synth, cancel)
         })();
@@ -711,6 +782,24 @@ fn play_wav_stream(
             .map_err(|_| "The speech input worker failed.".to_owned())?;
         result.and_then(|()| feed.map_err(|error| format!("Could not feed speech: {error}")))
     })
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn mikra_loopback_linked(links: &str) -> bool {
+    let mut in_mikra_sink = false;
+    for line in links.lines() {
+        if !line.starts_with(char::is_whitespace) {
+            in_mikra_sink = line.trim_end().starts_with("mikra_sink:");
+        } else if in_mikra_sink {
+            let trimmed = line.trim_start();
+            if let Some(peer) = trimmed.strip_prefix("|-> ") {
+                if peer.trim().starts_with("mikra_capture:") {
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }
 
 #[cfg(any(target_os = "linux", test))]
@@ -757,6 +846,22 @@ mod tests {
         header.extend_from_slice(b"\x02\0\x10\0data\0\xf0\xff\x7f");
         let mut cursor = std::io::Cursor::new(header);
         assert_eq!(wav_rate(&mut cursor, "RHVoice").unwrap(), Some(24000));
+    }
+
+    #[test]
+    fn detects_mikra_loopback_link_only_from_mikra_sink() {
+        let valid = concat!(
+            "alsa_output.pci:monitor_FL\n  |-> other:input_FL\n",
+            "mikra_sink:monitor_MONO\n  |-> mikra_capture:input_MONO\n",
+        );
+        assert!(mikra_loopback_linked(valid));
+
+        let hijacked = concat!(
+            "alsa_output.pci:monitor_FL\n  |-> mikra_capture:input_MONO\n",
+            "mikra_sink:monitor_MONO\n",
+        );
+        assert!(!mikra_loopback_linked(hijacked));
+        assert!(!mikra_loopback_linked(""));
     }
 
     #[cfg(target_os = "macos")]
