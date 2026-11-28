@@ -4,7 +4,7 @@ Mikra turns typed text into speech and sends it to a virtual microphone. A globa
 
 ## Install
 
-Mikra targets macOS on Apple Silicon and Fedora with KDE Plasma on Wayland. It uses installed system libraries and speech engines. Build with Rust and Cargo (1.85 or later).
+Mikra targets macOS on Apple Silicon and Fedora x86_64 with KDE Plasma on Wayland. It uses installed system libraries and speech engines. Build with Rust and Cargo (1.85 or later).
 
 - **macOS** — Install the Xcode Command Line Tools and the [BlackHole 2ch virtual audio driver](https://github.com/ExistentialAudio/BlackHole#installation-instructions). With Homebrew, run `brew install --cask blackhole-2ch`. Installing the driver can briefly interrupt system audio. Install Russian and English system voices if needed.
 - **Fedora** — Install `gcc cargo gtk4-devel gtk4-layer-shell-devel espeak-ng pipewire-utils pipewire-pulseaudio pulseaudio-utils wireplumber`.
@@ -36,7 +36,23 @@ systemctl --user restart pipewire pipewire-pulse wireplumber
 
 In Plasma's keyboard shortcut settings add a custom command `/home/your-user/.local/bin/mikra toggle` using your actual absolute path. Bind it to `Ctrl+Alt+Space` or another combination. The first invocation launches Mikra and opens the panel. Choose **Mikra Microphone** in your calling or recording app.
 
-Run `~/.local/bin/mikra check` to validate the paths, voices, and audio target. On macOS, `say -a '?'` lists output devices and `say -v '?'` lists voices. On Fedora, `pactl list short sinks` and `espeak-ng --voices` list the available sink IDs and voices.
+Mikra ships a single binary with a standard command line. Flags come first, then a subcommand:
+
+```sh
+mikra                                   # run the panel
+mikra check                             # validate paths, voices and the audio target
+mikra toggle                            # show or hide the panel (Fedora global shortcut)
+mikra updates [open | later | skip]     # check or manage release updates
+mikra languages [install | remove CODE]  # manage extra language packs (de, es, fr)
+mikra voices [list | install NAME...]    # list or install speech voices
+mikra settings                          # open the configuration file in your editor
+mikra -i | --info                       # what Mikra is and what it promises
+mikra --check-deps                      # external programs Mikra needs at run time
+mikra -V | --version                    # version, one line
+mikra -h | --help                       # this help
+```
+
+Run `~/.local/bin/mikra check` to validate the paths, voices, and audio target. On macOS, `say -a '?'` lists output devices and `say -v '?'` lists voices. On Fedora, `pactl list short sinks` and `espeak-ng --voices` list the available sink IDs and voices. `mikra settings` (or the **Cmd+,** / **Ctrl+,** shortcut inside the panel) opens `config.conf` in your editor, creating it from the example on first use.
 
 ## Use and configure
 
@@ -49,6 +65,7 @@ Run `~/.local/bin/mikra check` to validate the paths, voices, and audio target. 
 | Escape | Hide and keep the draft |
 | Ctrl+Q | Exit Mikra |
 | F3 | Toggle virtual microphone monitoring |
+| Cmd+, (macOS) / Ctrl+, (Fedora) | Open settings (the configuration file) |
 
 Mikra speaks words one at a time in their original order. The panel closes when speech starts. A new submission interrupts the previous one. An audio error reopens the panel and preserves the draft.
 
@@ -58,7 +75,17 @@ Mikra displays three suggestions by default. Set `suggestions` to a number from 
 
 Edit `$XDG_CONFIG_HOME/mikra/config.conf` (default `~/.config/mikra/config.conf`) and restart Mikra to apply changes. Copy the [example configuration](packaging/config.conf) there if needed. Fedora's global shortcut is managed in Plasma. Relative dictionary and phrase paths are resolved next to the config. Dictionary and phrase files contain one UTF-8 entry per line.
 
-Mikra defaults to male voices. On macOS, download **Yuri** for Russian in [Accessibility → Read & Speak](https://support.apple.com/guide/mac-help/mchlp2290/mac) if needed. For English, Mikra prefers **Daniel**. On Fedora, it uses the eSpeak NG male variant `m3`. Set `voice_ru` and `voice_en` in the config to select a specific installed voice.
+Mikra defaults to male voices. On macOS, download **Yuri** for Russian and **Daniel** for English; on Fedora it uses the eSpeak NG male variant `m3`. Set `voice_ru` and `voice_en` in the config to select a specific installed voice.
+
+**Voices.** List what your system provides and install the ones Mikra wants without digging through system panels:
+
+```sh
+mikra voices                 # list installed voices (say -v '?' on macOS, espeak-ng --voices on Fedora)
+mikra voices install         # macOS: download Yuri (ru) and Daniel (en); Fedora: confirm eSpeak NG
+mikra voices install Yuri    # macOS: download a single voice by name
+```
+
+On macOS the download runs through the system speech daemon in the background. If your macOS version does not allow that, Mikra opens **System Settings → Accessibility → Spoken Content** to the voice list. On Fedora, `mikra voices install` checks that `espeak-ng` is present and tells you the `dnf`/`apt` command when it is missing.
 
 **Phrase triggers.** Add a line such as `trigger.пауза = Одну минуту, пожалуйста, я скоро вернусь.` to the config and restart. Typing `пауза` previews the prepared text. Press Enter to speak it. Trigger names match the whole input, with case preserved and surrounding spaces ignored.
 

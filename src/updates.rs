@@ -47,7 +47,7 @@ fn head(url: &str, format: &str) -> Result<String, String> {
 fn latest() -> Result<Option<String>, String> {
     let platform = match (std::env::consts::OS, std::env::consts::ARCH) {
         ("macos", "aarch64") => "macos-arm64",
-        ("linux", "aarch64") => "fedora-44-aarch64",
+        // Fedora builds and ships the x86_64 binary.
         ("linux", "x86_64") => "fedora-44-x86_64",
         _ => return Ok(None),
     };

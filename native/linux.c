@@ -103,8 +103,8 @@ static gboolean key_pressed(GtkEventControllerKey *controller, guint key, guint 
     sync_editor();
     if (mikra_key(app_state, key, mods)) return TRUE;
 
-    // Make configured Latin or digit shortcuts work while the Russian layout is active.
-    if (!(mods & (2 | 4 | 8)) || (key >= 'a' && key <= 'z') || (key >= '0' && key <= '9')) {
+    // Make configured ASCII shortcuts work while the Russian layout is active.
+    if (!(mods & (2 | 4 | 8)) || (key >= 0x21 && key <= 0x7e)) {
         return FALSE;
     }
     GdkDisplay *display = gtk_widget_get_display(gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(controller)));
@@ -115,7 +115,7 @@ static gboolean key_pressed(GtkEventControllerKey *controller, guint key, guint 
     if (gdk_display_map_keycode(display, keycode, &keys, &values, &length)) {
         for (int i = 0; i < length; i++) {
             guint candidate = gdk_keyval_to_lower(values[i]);
-            if (((candidate >= 'a' && candidate <= 'z') || (candidate >= '0' && candidate <= '9'))
+            if (candidate >= 0x21 && candidate <= 0x7e
                 && mikra_key(app_state, candidate, mods)) {
                 handled = TRUE;
                 break;

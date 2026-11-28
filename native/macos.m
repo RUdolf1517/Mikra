@@ -32,6 +32,7 @@ static const struct { unsigned key; UInt32 physical; } key_map[] = {
     {'0', kVK_ANSI_0}, {'1', kVK_ANSI_1}, {'2', kVK_ANSI_2}, {'3', kVK_ANSI_3},
     {'4', kVK_ANSI_4}, {'5', kVK_ANSI_5}, {'6', kVK_ANSI_6}, {'7', kVK_ANSI_7},
     {'8', kVK_ANSI_8}, {'9', kVK_ANSI_9}, {' ', kVK_Space},
+    {',', kVK_ANSI_Comma},
     {0xff52, kVK_UpArrow}, {0xff54, kVK_DownArrow}, {0xff51, kVK_LeftArrow},
     {0xff53, kVK_RightArrow}, {0xff09, kVK_Tab}, {0xff0d, kVK_Return},
     {0xff1b, kVK_Escape}, {0xff08, kVK_Delete}, {0xffff, kVK_ForwardDelete},

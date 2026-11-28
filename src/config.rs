@@ -10,6 +10,16 @@ pub const SUPER: u32 = 8;
 pub const MIN_SUGGESTIONS: usize = 3;
 pub const MAX_SUGGESTIONS: usize = 9;
 
+#[cfg(target_os = "macos")]
+const SUPER_NAME: &str = "Cmd";
+#[cfg(not(target_os = "macos"))]
+const SUPER_NAME: &str = "Super";
+
+#[cfg(target_os = "macos")]
+const SETTINGS_DEFAULT: &str = "Cmd+,";
+#[cfg(not(target_os = "macos"))]
+const SETTINGS_DEFAULT: &str = "Ctrl+,";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Key {
     pub code: u32,
@@ -36,7 +46,7 @@ impl Key {
             "END" => 0xff57,
             "PAGEUP" => 0xff55,
             "PAGEDOWN" => 0xff56,
-            _ if name.len() == 1 && name.as_bytes()[0].is_ascii_alphanumeric() => {
+            _ if name.len() == 1 && name.as_bytes()[0].is_ascii_graphic() => {
                 name.as_bytes()[0].to_ascii_lowercase().into()
             }
             _ => name
@@ -52,7 +62,7 @@ impl Key {
                 "shift" => SHIFT,
                 "ctrl" => CTRL,
                 "alt" => ALT,
-                "super" => SUPER,
+                "super" | "cmd" | "command" => SUPER,
                 _ => return Err(format!("unknown modifier in {value:?}")),
             };
             if mods & bit != 0 {
@@ -75,7 +85,7 @@ impl std::fmt::Display for Key {
             (CTRL, "Ctrl"),
             (ALT, "Alt"),
             (SHIFT, "Shift"),
-            (SUPER, "Super"),
+            (SUPER, SUPER_NAME),
         ] {
             if self.mods & bit != 0 {
                 write!(output, "{name}+")?;
@@ -124,7 +134,7 @@ impl Language {
 
 pub struct Config {
     pub hotkey: Key,
-    pub keys: [Key; 7],
+    pub keys: [Key; 8],
     pub monitor_on_start: bool,
     pub update_interval_hours: u32,
     pub width: u32,
@@ -199,8 +209,17 @@ impl Config {
     pub fn parse(paths: &Paths, contents: &str) -> Result<Self, String> {
         let mut config = Self {
             hotkey: Key::parse("Ctrl+Alt+Space").unwrap(),
-            keys: ["Up", "Down", "Tab", "Enter", "Escape", "Ctrl+Q", "F3"]
-                .map(|key| Key::parse(key).unwrap()),
+            keys: [
+                "Up",
+                "Down",
+                "Tab",
+                "Enter",
+                "Escape",
+                "Ctrl+Q",
+                "F3",
+                SETTINGS_DEFAULT,
+            ]
+            .map(|key| Key::parse(key).unwrap()),
             monitor_on_start: false,
             update_interval_hours: 0,
             width: 580,
@@ -271,7 +290,8 @@ impl Config {
                 "speak" => config.keys[3] = binding()?,
                 "close" => config.keys[4] = binding()?,
                 "quit" => config.keys[5] = binding()?,
-                "settings" => {} // Legacy GUI shortcut in v0.2.0 configs.
+                "settings" if value.is_empty() => {}
+                "settings" => config.keys[7] = binding()?,
                 "monitor" => config.keys[6] = binding()?,
                 "monitor_on_start" => {
                     config.monitor_on_start = match value {
@@ -317,6 +337,11 @@ impl Config {
                 _ => return Err(error(&format!("unknown option {key:?}"))),
             }
         }
+        // A v0.2.0 config may map the legacy GUI settings shortcut to the same
+        // key the monitor uses; fall back to the current platform default.
+        if config.keys[7] == config.keys[6] {
+            config.keys[7] = Key::parse(SETTINGS_DEFAULT).unwrap();
+        }
         for (index, key) in config.keys.iter().enumerate() {
             if (cfg!(target_os = "macos") && *key == config.hotkey)
                 || config.keys[..index].contains(key)
@@ -359,6 +384,13 @@ mod tests {
             Key {
                 code: 49,
                 mods: ALT
+            }
+        );
+        assert_eq!(
+            Key::parse("Cmd+,").unwrap(),
+            Key {
+                code: b','.into(),
+                mods: SUPER
             }
         );
         for invalid in [
