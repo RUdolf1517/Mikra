@@ -4,12 +4,65 @@ Mikra turns typed text into speech and sends it to a virtual microphone. A globa
 
 ## Install
 
-Mikra targets macOS on Apple Silicon and Fedora x86_64 with KDE Plasma on Wayland. It uses installed system libraries and speech engines. Build with Rust and Cargo (1.85 or later).
+Mikra targets macOS on Apple Silicon and Fedora x86_64 with KDE Plasma on Wayland. It uses installed system libraries and speech engines.
 
-- **macOS** — Install the Xcode Command Line Tools and the [BlackHole 2ch virtual audio driver](https://github.com/ExistentialAudio/BlackHole#installation-instructions). With Homebrew, run `brew install --cask blackhole-2ch`. Installing the driver can briefly interrupt system audio. Install Russian and English system voices if needed.
-- **Fedora** — Install `gcc cargo gtk4-devel gtk4-layer-shell-devel espeak-ng pipewire-utils pipewire-pulseaudio pulseaudio-utils wireplumber`.
+### macOS (Apple Silicon)
 
-Build and install for the current user from the project directory:
+Install Mikra from the [Homebrew tap](https://github.com/RUdolf1517/homebrew-mikra), add the [BlackHole 2ch virtual audio driver](https://github.com/ExistentialAudio/BlackHole#installation-instructions) (installing the driver can briefly interrupt system audio), and download the default voices:
+
+```sh
+brew tap RUdolf1517/mikra
+brew trust --formula RUdolf1517/mikra/mikra
+brew install RUdolf1517/mikra/mikra
+brew install --cask blackhole-2ch
+mikra voices install
+mikra check
+mikra
+```
+
+In your calling or recording app choose **BlackHole 2ch** as the microphone. Keep your usual speakers or headphones selected for system output.
+
+### Fedora x86_64 (KDE Plasma on Wayland, `fish`)
+
+1. Install the runtime packages:
+
+```fish
+sudo dnf install gtk4 gtk4-layer-shell espeak-ng pipewire-utils pipewire-pulseaudio pulseaudio-utils wireplumber curl
+```
+
+2. Download the latest Fedora `x86_64` release archive and install Mikra for the current user:
+
+```fish
+cd /tmp
+set tag (curl -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/RUdolf1517/Mikra/releases/latest | string replace -r '.*/tag/' '')
+curl -fLO https://github.com/RUdolf1517/Mikra/releases/download/$tag/mikra-$tag-fedora-44-x86_64.tar.gz
+tar -xzf mikra-$tag-fedora-44-x86_64.tar.gz
+cd mikra-$tag-fedora-44-x86_64
+
+set -q XDG_CONFIG_HOME; and set cfg $XDG_CONFIG_HOME; or set cfg ~/.config
+set -q XDG_DATA_HOME; and set data $XDG_DATA_HOME/mikra; or set data ~/.local/share/mikra
+
+mkdir -p ~/.local/bin $data $cfg/mikra $cfg/pipewire/pipewire.conf.d
+install -m 755 mikra ~/.local/bin/mikra
+install -m 644 data/en.txt data/ru.txt data/phrases.txt $data/
+test -e $cfg/mikra/config.conf; or install -m 644 packaging/config.conf $cfg/mikra/config.conf
+fish_add_path ~/.local/bin
+```
+
+3. Enable the PipeWire virtual microphone once, clean up `/tmp`, and verify the setup:
+
+```fish
+install -m 644 packaging/mikra.pipewire.conf $cfg/pipewire/pipewire.conf.d/90-mikra.conf
+systemctl --user restart pipewire pipewire-pulse wireplumber
+cd ~; rm -rf /tmp/mikra-$tag-fedora-44-x86_64*
+mikra check
+```
+
+4. Bind a global shortcut in KDE Plasma: run `realpath ~/.local/bin/mikra` to print the full executable path (`~` is not expanded in Plasma shortcuts), open **System Settings → Keyboard → Shortcuts → Add New → Command or Script**, set the command to `/home/your-user/.local/bin/mikra toggle`, and bind it to `Ctrl+Alt+Space`. The first press starts Mikra and opens the panel; later presses show or hide it. Choose **Mikra Microphone** in your calling or recording app.
+
+### Build from source
+
+Build with Rust and Cargo (1.85 or later). On macOS install the Xcode Command Line Tools; on Fedora install `gcc cargo rust gtk4-devel gtk4-layer-shell-devel` in addition to the runtime packages above. From the project directory (POSIX `sh` / `bash`):
 
 ```sh
 cargo build --release --locked
@@ -22,9 +75,7 @@ test -e "$mikra_config/mikra/config.conf" ||
     install -m 644 packaging/config.conf "$mikra_config/mikra/config.conf"
 ```
 
-On **macOS**, run `~/.local/bin/mikra` to start the resident utility. In your calling or recording app choose **BlackHole 2ch** as the microphone. Keep your usual speakers or headphones selected for system output.
-
-On **Fedora**, install the PipeWire configuration once:
+On Fedora under POSIX `sh` / `bash`, install the PipeWire configuration once with:
 
 ```sh
 mikra_config="${XDG_CONFIG_HOME:-$HOME/.config}"
@@ -33,8 +84,6 @@ install -m 644 packaging/mikra.pipewire.conf \
     "$mikra_config/pipewire/pipewire.conf.d/90-mikra.conf"
 systemctl --user restart pipewire pipewire-pulse wireplumber
 ```
-
-In Plasma's keyboard shortcut settings add a custom command `/home/your-user/.local/bin/mikra toggle` using your actual absolute path. Bind it to `Ctrl+Alt+Space` or another combination. The first invocation launches Mikra and opens the panel. Choose **Mikra Microphone** in your calling or recording app.
 
 Mikra ships a single binary with a standard command line. Flags come first, then a subcommand:
 
