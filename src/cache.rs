@@ -277,8 +277,7 @@ fn format_bytes(bytes: u64) -> String {
     }
 }
 
-#[cfg(any(target_os = "linux", test))]
-fn wav_header(sample_rate: u32, data_bytes: u32) -> [u8; 44] {
+pub(crate) fn wav_header(sample_rate: u32, data_bytes: u32) -> [u8; 44] {
     let mut header = [0u8; 44];
     let riff_size = data_bytes.saturating_add(36);
     let byte_rate = sample_rate.saturating_mul(2);

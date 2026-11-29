@@ -187,6 +187,8 @@ On macOS the download runs through the system speech daemon in the background (o
 
 **Monitoring.** Press `F3` to hear the virtual microphone through your current system playback device. On macOS, allow microphone access when prompted. On Fedora, monitoring uses `Mikra Microphone` and requires the `mikra_sink` audio target. Choose headphones or speakers as the system output. Monitoring is off at launch unless you set `monitor_on_start = true`.
 
+**Typing indicator.** Set `typing_sound = true` in `config.conf` (`false` by default) to send a short, soft two-note cue into the virtual microphone while typing a reply so callers know you are composing an answer. Adjust `typing_interval_secs` (`1`–`30`, default `3`) to control the minimum interval between cues while continuing to type; Mikra suppresses the cue during active speech, cursor movement, deletions, and clearing the input field.
+
 For a size check, run `wc -c < target/release/mikra`. Installed speech engines, UI libraries, drivers and [dictionaries](data/ATTRIBUTION.md) are separate from the executable.
 
 **Updates.** Run `mikra updates` to check manually or set `update_interval_hours` to 1–168 to enable background checks. Use `mikra updates open` for the changelog and archive, `mikra updates later` to pause reminders for 24 hours or `mikra updates skip` to skip the current release. Checks use `curl`.

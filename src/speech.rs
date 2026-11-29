@@ -9,7 +9,7 @@ use std::{
     process::Command,
     sync::{
         atomic::{AtomicBool, Ordering},
-        mpsc, Arc,
+        mpsc, Arc, OnceLock,
     },
     thread,
 };
@@ -61,6 +61,56 @@ impl Drop for Job {
     fn drop(&mut self) {
         self.cancel.store(true, Ordering::Relaxed);
     }
+}
+
+const TYPING_CUE_RATE: u32 = 22_050;
+
+fn append_cue_note(pcm: &mut Vec<u8>, freq_hz: f32, harmonic: f32, samples: usize, decay: f32) {
+    let fade = 88usize.min(samples / 4).max(1);
+    for idx in 0..samples {
+        let t = idx as f32 / TYPING_CUE_RATE as f32;
+        let attack = if idx < fade {
+            0.5 * (1.0 - (std::f32::consts::PI * idx as f32 / fade as f32).cos())
+        } else {
+            1.0
+        };
+        let tail_pos = samples - 1 - idx;
+        let release = if tail_pos < fade {
+            0.5 * (1.0 - (std::f32::consts::PI * tail_pos as f32 / fade as f32).cos())
+        } else {
+            1.0
+        };
+        let env = attack * release * (-t * decay).exp();
+        let phase = std::f32::consts::TAU * freq_hz * t;
+        let wave = phase.sin() + harmonic * (2.0 * phase).sin();
+        let sample = (wave * env * 15000.0).round().clamp(-32767.0, 32767.0) as i16;
+        pcm.extend_from_slice(&sample.to_le_bytes());
+    }
+}
+
+fn typing_cue_pcm() -> &'static [u8] {
+    static CUE: OnceLock<Vec<u8>> = OnceLock::new();
+    CUE.get_or_init(|| {
+        let mut pcm = Vec::with_capacity(6000);
+        append_cue_note(&mut pcm, 520.0, 0.24, 1102, 34.0);
+        pcm.resize(pcm.len() + 353 * 2, 0);
+        append_cue_note(&mut pcm, 660.0, 0.20, 1212, 30.0);
+        pcm.resize(pcm.len() + 220 * 2, 0);
+        pcm
+    })
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn typing_cue_wav() -> &'static [u8] {
+    static WAV: OnceLock<Vec<u8>> = OnceLock::new();
+    WAV.get_or_init(|| {
+        let pcm = typing_cue_pcm();
+        let header = crate::cache::wav_header(TYPING_CUE_RATE, pcm.len() as u32);
+        let mut wav = Vec::with_capacity(header.len() + pcm.len());
+        wav.extend_from_slice(&header);
+        wav.extend_from_slice(pcm);
+        wav
+    })
 }
 
 pub(crate) fn captured(command: &mut Command, label: &str) -> Result<String, String> {
@@ -231,6 +281,25 @@ impl Speech {
         Ok(Job { cancel, result })
     }
 
+    pub fn submit_typing_cue(&self) -> Result<Job, String> {
+        let speech = self.clone();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let worker_cancel = Arc::clone(&cancel);
+        let (sender, result) = mpsc::channel();
+        thread::Builder::new()
+            .name("mikra-typing".into())
+            .spawn(move || {
+                let response = if worker_cancel.load(Ordering::Relaxed) {
+                    Err("Speech cancelled".into())
+                } else {
+                    speech.play_typing_cue(&worker_cancel)
+                };
+                let _ = sender.send(response);
+            })
+            .map_err(|error| format!("Could not start typing cue: {error}"))?;
+        Ok(Job { cancel, result })
+    }
+
     pub fn warm_blocking(&self, texts: &[String]) -> Result<usize, String> {
         let cancel = AtomicBool::new(false);
         let mut warmed = 0usize;
@@ -344,6 +413,13 @@ extern "C" {
     fn mikra_play_file(
         device: u32,
         path: *const c_char,
+        cancelled: extern "C" fn(*const c_void) -> bool,
+        context: *const c_void,
+    ) -> c_int;
+    fn mikra_play_wav_bytes(
+        device: u32,
+        bytes: *const c_void,
+        len: usize,
         cancelled: extern "C" fn(*const c_void) -> bool,
         context: *const c_void,
     ) -> c_int;
@@ -554,6 +630,26 @@ impl Speech {
             )),
             3 => Err("The selected audio output is unavailable.".into()),
             _ => Err("The speech engine could not read a word.".into()),
+        }
+    }
+
+    fn play_typing_cue(&self, cancel: &AtomicBool) -> Result<(), String> {
+        let device = self.output_id()?;
+        let wav = typing_cue_wav();
+        let status = unsafe {
+            mikra_play_wav_bytes(
+                device,
+                wav.as_ptr().cast(),
+                wav.len(),
+                macos_cancelled,
+                std::ptr::from_ref(cancel).cast(),
+            )
+        };
+        match status {
+            0 => Ok(()),
+            1 => Err("Speech cancelled".into()),
+            3 => Err("The selected audio output is unavailable.".into()),
+            _ => Err("Could not play typing cue.".into()),
         }
     }
 }
@@ -950,6 +1046,15 @@ impl Speech {
                 )
             }
         }
+    }
+
+    fn play_typing_cue(&self, cancel: &AtomicBool) -> Result<(), String> {
+        let device = self.target()?;
+        if cancel.load(Ordering::Relaxed) {
+            return Err("Speech cancelled".into());
+        }
+        let mut cursor = std::io::Cursor::new(typing_cue_pcm());
+        stream_to_pw_play(&mut cursor, TYPING_CUE_RATE, &device, None, cancel)
     }
 
     fn play_piper(
@@ -1373,6 +1478,43 @@ mod tests {
         );
         let hebrew = "Carmit he_IL # שלום";
         assert_eq!(select_macos_voice(hebrew, "", Language::He), Some("Carmit"));
+    }
+
+    #[test]
+    fn generates_clean_typing_cue_waveform() {
+        let pcm = typing_cue_pcm();
+        assert_eq!(pcm.len() % 2, 0);
+        let samples: Vec<i16> = pcm
+            .chunks_exact(2)
+            .map(|pair| i16::from_le_bytes([pair[0], pair[1]]))
+            .collect();
+        assert_eq!(samples.first().copied(), Some(0));
+        assert_eq!(samples.last().copied(), Some(0));
+        let voiced = samples.iter().filter(|sample| sample.abs() > 256).count();
+        assert!(voiced > 1500, "expected audible cue, got {voiced} samples");
+        let peak = samples.iter().map(|sample| sample.abs()).max().unwrap_or(0);
+        assert!((10000..=20000).contains(&peak), "unexpected peak {peak}");
+
+        let wav = typing_cue_wav();
+        assert_eq!(wav.len(), pcm.len() + 44);
+        assert_eq!(&wav[..4], b"RIFF");
+        assert_eq!(&wav[8..12], b"WAVE");
+    }
+
+    #[test]
+    #[ignore = "requires the platform virtual microphone"]
+    fn typing_cue_virtual_microphone() {
+        let paths = Paths::resolve().unwrap();
+        let config = Config::load(&paths).unwrap();
+        let speech = Speech::new(&config, &paths);
+        for _ in 0..2 {
+            let cue = speech.submit_typing_cue().unwrap();
+            cue.result
+                .recv_timeout(Duration::from_secs(5))
+                .unwrap()
+                .unwrap();
+        }
+        thread::sleep(Duration::from_millis(200));
     }
 
     #[test]

@@ -44,6 +44,21 @@ int mikra_synthesize_file(const char *voice, float rate, const char *text, const
     }
 }
 
+static int run_player(AVAudioPlayer *player, AudioDeviceID device, NSString *uid,
+                      bool (*cancelled)(const void *), const void *context) {
+    if (!player) return 4;
+    player.currentDevice = uid;
+    if (![player prepareToPlay] || ![player play]) return 3;
+    while (player.isPlaying) {
+        if (cancelled(context) || !mikra_audio_output_available(device)) {
+            [player stop];
+            return cancelled(context) ? 1 : 3;
+        }
+        [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.02]];
+    }
+    return 0;
+}
+
 int mikra_play_file(AudioDeviceID device, const char *path,
                     bool (*cancelled)(const void *), const void *context) {
     @autoreleasepool {
@@ -55,17 +70,24 @@ int mikra_play_file(AudioDeviceID device, const char *path,
         NSURL *url = file_path ? [NSURL fileURLWithPath:file_path] : nil;
         NSError *error = nil;
         AVAudioPlayer *player = url ? [[AVAudioPlayer alloc] initWithContentsOfURL:url error:&error] : nil;
-        if (!player) return 4;
-        player.currentDevice = uid;
-        if (![player prepareToPlay] || ![player play]) return 3;
-        while (player.isPlaying) {
-            if (cancelled(context) || !mikra_audio_output_available(device)) {
-                [player stop];
-                return cancelled(context) ? 1 : 3;
-            }
-            [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.02]];
-        }
-        return 0;
+        return run_player(player, device, uid, cancelled, context);
+    }
+}
+
+int mikra_play_wav_bytes(AudioDeviceID device, const void *bytes, size_t len,
+                         bool (*cancelled)(const void *), const void *context) {
+    @autoreleasepool {
+        if (cancelled(context)) return 1;
+        if (!mikra_audio_output_available(device)) return 3;
+        NSString *uid = mikra_device_uid(device);
+        if (!uid || !bytes || len == 0) return 3;
+        NSData *data = [NSData dataWithBytes:bytes length:len];
+        NSError *error = nil;
+        AVAudioPlayer *player = [[AVAudioPlayer alloc] initWithData:data
+                                                       fileTypeHint:AVFileTypeWAVE
+                                                              error:&error];
+        if (player) player.volume = 0.5f;
+        return run_player(player, device, uid, cancelled, context);
     }
 }
 
