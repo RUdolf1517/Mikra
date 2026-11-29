@@ -83,7 +83,7 @@ fn append_cue_note(pcm: &mut Vec<u8>, freq_hz: f32, harmonic: f32, samples: usiz
         let env = attack * release * (-t * decay).exp();
         let phase = std::f32::consts::TAU * freq_hz * t;
         let wave = phase.sin() + harmonic * (2.0 * phase).sin();
-        let sample = (wave * env * 7200.0).round().clamp(-32767.0, 32767.0) as i16;
+        let sample = (wave * env * 15000.0).round().clamp(-32767.0, 32767.0) as i16;
         pcm.extend_from_slice(&sample.to_le_bytes());
     }
 }
@@ -91,10 +91,10 @@ fn append_cue_note(pcm: &mut Vec<u8>, freq_hz: f32, harmonic: f32, samples: usiz
 fn typing_cue_pcm() -> &'static [u8] {
     static CUE: OnceLock<Vec<u8>> = OnceLock::new();
     CUE.get_or_init(|| {
-        let mut pcm = Vec::with_capacity(4800);
-        append_cue_note(&mut pcm, 520.0, 0.24, 794, 52.0);
+        let mut pcm = Vec::with_capacity(6000);
+        append_cue_note(&mut pcm, 520.0, 0.24, 1102, 34.0);
         pcm.resize(pcm.len() + 353 * 2, 0);
-        append_cue_note(&mut pcm, 660.0, 0.20, 882, 48.0);
+        append_cue_note(&mut pcm, 660.0, 0.20, 1212, 30.0);
         pcm.resize(pcm.len() + 220 * 2, 0);
         pcm
     })
@@ -1491,9 +1491,9 @@ mod tests {
         assert_eq!(samples.first().copied(), Some(0));
         assert_eq!(samples.last().copied(), Some(0));
         let voiced = samples.iter().filter(|sample| sample.abs() > 256).count();
-        assert!(voiced > 1000, "expected audible cue, got {voiced} samples");
+        assert!(voiced > 1500, "expected audible cue, got {voiced} samples");
         let peak = samples.iter().map(|sample| sample.abs()).max().unwrap_or(0);
-        assert!((4000..=12000).contains(&peak), "unexpected peak {peak}");
+        assert!((10000..=20000).contains(&peak), "unexpected peak {peak}");
 
         let wav = typing_cue_wav();
         assert_eq!(wav.len(), pcm.len() + 44);

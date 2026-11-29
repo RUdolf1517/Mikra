@@ -86,6 +86,7 @@ int mikra_play_wav_bytes(AudioDeviceID device, const void *bytes, size_t len,
         AVAudioPlayer *player = [[AVAudioPlayer alloc] initWithData:data
                                                        fileTypeHint:AVFileTypeWAVE
                                                               error:&error];
+        if (player) player.volume = 0.5f;
         return run_player(player, device, uid, cancelled, context);
     }
 }
