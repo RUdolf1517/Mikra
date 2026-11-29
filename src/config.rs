@@ -266,7 +266,57 @@ impl Config {
         }
         items
     }
+}
 
+pub(crate) fn update_options(
+    config_path: &Path,
+    default_config: &str,
+    updates: &[(&str, &str)],
+) -> Result<(), String> {
+    if let Some(parent) = config_path.parent() {
+        fs::create_dir_all(parent).map_err(|error| format!("{}: {error}", parent.display()))?;
+    }
+    let existing = match fs::read_to_string(config_path) {
+        Ok(contents) => contents,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => default_config.to_owned(),
+        Err(error) => return Err(format!("{}: {error}", config_path.display())),
+    };
+    let mut current = existing;
+    for &(name, value) in updates {
+        current = rewrite_option(&current, name, value);
+    }
+    fs::write(config_path, current).map_err(|error| format!("{}: {error}", config_path.display()))
+}
+
+pub(crate) fn rewrite_option(contents: &str, name: &str, value: &str) -> String {
+    let mut replaced = false;
+    let mut lines: Vec<String> = contents
+        .lines()
+        .map(|line| {
+            let trimmed = line.trim();
+            if !trimmed.starts_with('#') {
+                if let Some((key, _)) = trimmed.split_once('=') {
+                    if key.trim() == name {
+                        replaced = true;
+                        return format!("{name} = {value}");
+                    }
+                }
+            }
+            line.to_owned()
+        })
+        .collect();
+    if !replaced {
+        if lines.last().is_some_and(|line| !line.is_empty()) {
+            lines.push(String::new());
+        }
+        lines.push(format!("{name} = {value}"));
+    }
+    let mut output = lines.join("\n");
+    output.push('\n');
+    output
+}
+
+impl Config {
     pub fn load(paths: &Paths) -> Result<Self, String> {
         Self::parse(paths, &paths.read()?)
     }

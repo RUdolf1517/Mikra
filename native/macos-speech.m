@@ -1,6 +1,7 @@
 #import <AVFoundation/AVFoundation.h>
 #import <AppKit/AppKit.h>
 #import <ApplicationServices/ApplicationServices.h>
+#import <AudioToolbox/AudioToolbox.h>
 #import <CoreAudio/CoreAudio.h>
 
 bool mikra_audio_output_available(AudioDeviceID device);
@@ -48,7 +49,9 @@ static int run_player(AVAudioPlayer *player, AudioDeviceID device, NSString *uid
                       bool (*cancelled)(const void *), const void *context) {
     if (!player) return 4;
     player.currentDevice = uid;
-    if (![player prepareToPlay] || ![player play]) return 3;
+    if (![player prepareToPlay]) return 3;
+    player.currentDevice = uid;
+    if (![player play]) return 3;
     while (player.isPlaying) {
         if (cancelled(context) || !mikra_audio_output_available(device)) {
             [player stop];
@@ -56,6 +59,7 @@ static int run_player(AVAudioPlayer *player, AudioDeviceID device, NSString *uid
         }
         [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.02]];
     }
+    [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.06]];
     return 0;
 }
 
@@ -74,20 +78,96 @@ int mikra_play_file(AudioDeviceID device, const char *path,
     }
 }
 
-int mikra_play_wav_bytes(AudioDeviceID device, const void *bytes, size_t len,
-                         bool (*cancelled)(const void *), const void *context) {
+int mikra_play_pcm(AudioDeviceID device, uint32_t sample_rate,
+                   const int16_t *samples, size_t frame_count,
+                   bool (*cancelled)(const void *), const void *context) {
     @autoreleasepool {
         if (cancelled(context)) return 1;
         if (!mikra_audio_output_available(device)) return 3;
         NSString *uid = mikra_device_uid(device);
-        if (!uid || !bytes || len == 0) return 3;
-        NSData *data = [NSData dataWithBytes:bytes length:len];
-        NSError *error = nil;
-        AVAudioPlayer *player = [[AVAudioPlayer alloc] initWithData:data
-                                                       fileTypeHint:AVFileTypeWAVE
-                                                              error:&error];
-        if (player) player.volume = 0.5f;
-        return run_player(player, device, uid, cancelled, context);
+        if (!uid || !samples || frame_count == 0) return 3;
+
+        AudioStreamBasicDescription format = {
+            .mSampleRate = (Float64)sample_rate,
+            .mFormatID = kAudioFormatLinearPCM,
+            .mFormatFlags = kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsPacked,
+            .mBytesPerPacket = 4,
+            .mFramesPerPacket = 1,
+            .mBytesPerFrame = 4,
+            .mChannelsPerFrame = 2,
+            .mBitsPerChannel = 16,
+        };
+        dispatch_queue_t cb_queue = dispatch_queue_create("org.mikra.cue", DISPATCH_QUEUE_SERIAL);
+        dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+        AudioQueueRef queue = NULL;
+        OSStatus status = AudioQueueNewOutputWithDispatchQueue(
+            &queue, &format, 0, cb_queue,
+            ^(AudioQueueRef q, AudioQueueBufferRef buf) {
+                (void)q;
+                (void)buf;
+                dispatch_semaphore_signal(sem);
+            });
+        if (status != noErr || !queue) return 4;
+
+        CFStringRef cf_uid = (__bridge CFStringRef)uid;
+        status = AudioQueueSetProperty(queue, kAudioQueueProperty_CurrentDevice, &cf_uid, sizeof(cf_uid));
+        if (status != noErr) {
+            AudioQueueDispose(queue, true);
+            return 3;
+        }
+
+        UInt32 cue_bytes = (UInt32)(frame_count * 4);
+        UInt32 tail_bytes = (sample_rate / 10) * 4;
+        AudioQueueBufferRef cue_buf = NULL;
+        AudioQueueBufferRef tail_buf = NULL;
+        if (AudioQueueAllocateBuffer(queue, cue_bytes, &cue_buf) != noErr ||
+            AudioQueueAllocateBuffer(queue, tail_bytes, &tail_buf) != noErr) {
+            AudioQueueDispose(queue, true);
+            return 4;
+        }
+
+        int16_t *dst = (int16_t *)cue_buf->mAudioData;
+        for (size_t i = 0; i < frame_count; i++) {
+            int16_t s = samples[i];
+            dst[i * 2] = s;
+            dst[i * 2 + 1] = s;
+        }
+        cue_buf->mAudioDataByteSize = cue_bytes;
+
+        memset(tail_buf->mAudioData, 0, tail_bytes);
+        tail_buf->mAudioDataByteSize = tail_bytes;
+
+        if (AudioQueueEnqueueBuffer(queue, cue_buf, 0, NULL) != noErr ||
+            AudioQueueEnqueueBuffer(queue, tail_buf, 0, NULL) != noErr ||
+            AudioQueueStart(queue, NULL) != noErr) {
+            AudioQueueDispose(queue, true);
+            return 3;
+        }
+        AudioQueueFlush(queue);
+
+        int completed = 0;
+        int rc = 0;
+        int ticks = 0;
+        while (completed < 2) {
+            if (cancelled(context) || !mikra_audio_output_available(device)) {
+                AudioQueueStop(queue, true);
+                rc = cancelled(context) ? 1 : 3;
+                break;
+            }
+            dispatch_time_t deadline = dispatch_time(DISPATCH_TIME_NOW, 15 * NSEC_PER_MSEC);
+            if (dispatch_semaphore_wait(sem, deadline) == 0) {
+                completed++;
+            } else if (++ticks > 200) {
+                AudioQueueStop(queue, true);
+                rc = 4;
+                break;
+            }
+        }
+        if (rc == 0) {
+            AudioQueueStop(queue, false);
+        }
+        AudioQueueDispose(queue, true);
+        return rc;
     }
 }
 
