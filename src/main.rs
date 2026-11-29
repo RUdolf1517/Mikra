@@ -541,12 +541,17 @@ impl App {
         if self.config_tick & 15 == 0 {
             self.reload_config_if_changed();
         }
-        if self
-            .typing_job
-            .as_ref()
-            .is_some_and(|job| !matches!(job.result.try_recv(), Err(TryRecvError::Empty)))
-        {
-            self.typing_job = None;
+        if let Some(job) = &self.typing_job {
+            match job.result.try_recv() {
+                Err(TryRecvError::Empty) => {}
+                Ok(Err(error)) if error != "Speech cancelled" => {
+                    self.typing_job = None;
+                    self.notice(&error);
+                }
+                Ok(_) | Err(TryRecvError::Disconnected) => {
+                    self.typing_job = None;
+                }
+            }
         }
         if self.translator.poll() {
             self.refresh();
@@ -656,9 +661,9 @@ extern "C" fn mikra_tick(state: *mut App) {
 }
 
 const USAGE: &str = if cfg!(target_os = "linux") {
-    "Usage: mikra [check | toggle | updates [open|later|skip] | languages | voices | cache | translate | settings] [-i] [-h] [-V] [--check-deps]"
+    "Usage: mikra [check | toggle | updates [open|later|skip] | languages | voices | cache | translate | typing | settings] [-i] [-h] [-V] [--check-deps]"
 } else {
-    "Usage: mikra [check | updates [open|later|skip] | languages | voices | cache | translate | settings] [-i] [-h] [-V] [--check-deps]"
+    "Usage: mikra [check | updates [open|later|skip] | languages | voices | cache | translate | typing | settings] [-i] [-h] [-V] [--check-deps]"
 };
 
 fn usage() -> Result<(), String> {
@@ -696,6 +701,7 @@ fn run() -> Result<(), String> {
         "voices" => voices::command(&rest),
         "cache" => cache::command(&Paths::resolve()?, &rest),
         "translate" => translate::command(&Paths::resolve()?, EXAMPLE_CONFIG, &rest),
+        "typing" => speech::typing_command(&Paths::resolve()?, EXAMPLE_CONFIG, &rest),
         "settings" if rest.is_empty() => open_settings(),
         _ => usage(),
     }
@@ -883,7 +889,9 @@ fn info() -> Result<(), String> {
     println!("Platform: macOS (Apple Silicon) · Fedora x86_64 (KDE Plasma, Wayland)");
     println!("Speech:   macOS say · Piper neural TTS / RHVoice / eSpeak NG");
     println!();
-    println!("Commands: check · updates · languages · voices · cache · translate · settings");
+    println!(
+        "Commands: check · updates · languages · voices · cache · translate · typing · settings"
+    );
     println!("Flags:    -i/--info · -h/--help · -V/--version · --check-deps");
     Ok(())
 }
@@ -901,6 +909,7 @@ fn help() {
     println!("  voices [list|install NAME...]    List or install speech voices");
     println!("  cache [status|clear|warm]        Inspect, clear or warm the speech cache");
     println!("  translate [status|enable|disable] Manage >code translation consent");
+    println!("  typing [status|enable|disable|test] Manage or test the typing indicator");
     println!("  settings                         Open the configuration file in your editor");
     println!();
     println!("Flags:");

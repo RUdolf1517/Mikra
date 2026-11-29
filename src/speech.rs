@@ -65,7 +65,13 @@ impl Drop for Job {
 
 const TYPING_CUE_RATE: u32 = 22_050;
 
-fn append_cue_note(pcm: &mut Vec<u8>, freq_hz: f32, harmonic: f32, samples: usize, decay: f32) {
+fn append_cue_note(
+    samples_out: &mut Vec<i16>,
+    freq_hz: f32,
+    harmonic: f32,
+    samples: usize,
+    decay: f32,
+) {
     let fade = 88usize.min(samples / 4).max(1);
     for idx in 0..samples {
         let t = idx as f32 / TYPING_CUE_RATE as f32;
@@ -83,33 +89,33 @@ fn append_cue_note(pcm: &mut Vec<u8>, freq_hz: f32, harmonic: f32, samples: usiz
         let env = attack * release * (-t * decay).exp();
         let phase = std::f32::consts::TAU * freq_hz * t;
         let wave = phase.sin() + harmonic * (2.0 * phase).sin();
-        let sample = (wave * env * 15000.0).round().clamp(-32767.0, 32767.0) as i16;
-        pcm.extend_from_slice(&sample.to_le_bytes());
+        let sample = (wave * env * 18000.0).round().clamp(-32767.0, 32767.0) as i16;
+        samples_out.push(sample);
     }
 }
 
-fn typing_cue_pcm() -> &'static [u8] {
-    static CUE: OnceLock<Vec<u8>> = OnceLock::new();
-    CUE.get_or_init(|| {
-        let mut pcm = Vec::with_capacity(6000);
-        append_cue_note(&mut pcm, 520.0, 0.24, 1102, 34.0);
-        pcm.resize(pcm.len() + 353 * 2, 0);
-        append_cue_note(&mut pcm, 660.0, 0.20, 1212, 30.0);
-        pcm.resize(pcm.len() + 220 * 2, 0);
-        pcm
+fn typing_cue_samples() -> &'static [i16] {
+    static SAMPLES: OnceLock<Vec<i16>> = OnceLock::new();
+    SAMPLES.get_or_init(|| {
+        let mut out = Vec::with_capacity(3000);
+        append_cue_note(&mut out, 520.0, 0.24, 1102, 34.0);
+        out.resize(out.len() + 353, 0);
+        append_cue_note(&mut out, 660.0, 0.20, 1212, 30.0);
+        out.resize(out.len() + 220, 0);
+        out
     })
 }
 
-#[cfg(any(target_os = "macos", test))]
-fn typing_cue_wav() -> &'static [u8] {
-    static WAV: OnceLock<Vec<u8>> = OnceLock::new();
-    WAV.get_or_init(|| {
-        let pcm = typing_cue_pcm();
-        let header = crate::cache::wav_header(TYPING_CUE_RATE, pcm.len() as u32);
-        let mut wav = Vec::with_capacity(header.len() + pcm.len());
-        wav.extend_from_slice(&header);
-        wav.extend_from_slice(pcm);
-        wav
+#[cfg(any(target_os = "linux", test))]
+fn typing_cue_pcm() -> &'static [u8] {
+    static CUE: OnceLock<Vec<u8>> = OnceLock::new();
+    CUE.get_or_init(|| {
+        let samples = typing_cue_samples();
+        let mut pcm = Vec::with_capacity(samples.len() * 2);
+        for &sample in samples {
+            pcm.extend_from_slice(&sample.to_le_bytes());
+        }
+        pcm
     })
 }
 
@@ -300,6 +306,92 @@ impl Speech {
         Ok(Job { cancel, result })
     }
 
+    pub fn play_typing_cue_blocking(&self) -> Result<(), String> {
+        let cancel = AtomicBool::new(false);
+        self.play_typing_cue(&cancel)
+    }
+}
+
+pub fn typing_command(paths: &Paths, default_config: &str, args: &[String]) -> Result<(), String> {
+    let usage = "Usage: mikra typing [status | enable [1..30] | disable | test]";
+    match args.first().map(String::as_str) {
+        None | Some("status") if args.len() <= 1 => {
+            let config = Config::load(paths)?;
+            println!(
+                "Typing indicator: {}",
+                if config.typing_sound {
+                    "enabled (typing_sound = true)"
+                } else {
+                    "disabled (typing_sound = false)"
+                }
+            );
+            println!(
+                "Repeat interval:  {} s (typing_interval_secs)",
+                config.typing_interval_secs
+            );
+            println!("Audio target:     {}", config.device);
+            println!("Local monitor:    press F3 inside Mikra to hear virtual-mic cues locally");
+            if !config.typing_sound {
+                println!("Enable with:      mikra typing enable");
+            }
+            Ok(())
+        }
+        Some("enable") if args.len() <= 2 => {
+            if let Some(raw_secs) = args.get(1) {
+                let secs: u32 = raw_secs
+                    .parse()
+                    .ok()
+                    .filter(|&n| (1..=30).contains(&n))
+                    .ok_or("typing_interval_secs must be between 1 and 30")?;
+                let secs_str = secs.to_string();
+                crate::config::update_options(
+                    &paths.config,
+                    default_config,
+                    &[
+                        ("typing_sound", "true"),
+                        ("typing_interval_secs", &secs_str),
+                    ],
+                )?;
+            } else {
+                crate::config::update_options(
+                    &paths.config,
+                    default_config,
+                    &[("typing_sound", "true")],
+                )?;
+            }
+            let config = Config::load(paths)?;
+            println!("Enabled typing indicator in {}.", paths.config.display());
+            println!(
+                "Audio target: {} (press F3 inside Mikra to hear it in your speakers/headphones).",
+                config.device
+            );
+            Ok(())
+        }
+        Some("disable") if args.len() == 1 => {
+            crate::config::update_options(
+                &paths.config,
+                default_config,
+                &[("typing_sound", "false")],
+            )?;
+            println!("Disabled typing indicator in {}.", paths.config.display());
+            Ok(())
+        }
+        Some("test") if args.len() == 1 => {
+            let config = Config::load(paths)?;
+            let speech = Speech::new(&config, paths);
+            speech.play_typing_cue_blocking()?;
+            println!(
+                "Played typing indicator cue on {} (enable F3 monitor inside Mikra or listen on {} to hear it).",
+                config.device, config.device
+            );
+            Ok(())
+        }
+        _ => Err(usage.into()),
+    }
+}
+
+impl Speech {
+
     pub fn warm_blocking(&self, texts: &[String]) -> Result<usize, String> {
         let cancel = AtomicBool::new(false);
         let mut warmed = 0usize;
@@ -416,10 +508,11 @@ extern "C" {
         cancelled: extern "C" fn(*const c_void) -> bool,
         context: *const c_void,
     ) -> c_int;
-    fn mikra_play_wav_bytes(
+    fn mikra_play_pcm(
         device: u32,
-        bytes: *const c_void,
-        len: usize,
+        sample_rate: u32,
+        samples: *const i16,
+        frame_count: usize,
         cancelled: extern "C" fn(*const c_void) -> bool,
         context: *const c_void,
     ) -> c_int;
@@ -635,12 +728,13 @@ impl Speech {
 
     fn play_typing_cue(&self, cancel: &AtomicBool) -> Result<(), String> {
         let device = self.output_id()?;
-        let wav = typing_cue_wav();
+        let samples = typing_cue_samples();
         let status = unsafe {
-            mikra_play_wav_bytes(
+            mikra_play_pcm(
                 device,
-                wav.as_ptr().cast(),
-                wav.len(),
+                TYPING_CUE_RATE,
+                samples.as_ptr(),
+                samples.len(),
                 macos_cancelled,
                 std::ptr::from_ref(cancel).cast(),
             )
@@ -1482,23 +1576,41 @@ mod tests {
 
     #[test]
     fn generates_clean_typing_cue_waveform() {
+        let samples = typing_cue_samples();
         let pcm = typing_cue_pcm();
-        assert_eq!(pcm.len() % 2, 0);
-        let samples: Vec<i16> = pcm
-            .chunks_exact(2)
-            .map(|pair| i16::from_le_bytes([pair[0], pair[1]]))
-            .collect();
+        assert_eq!(pcm.len(), samples.len() * 2);
         assert_eq!(samples.first().copied(), Some(0));
         assert_eq!(samples.last().copied(), Some(0));
         let voiced = samples.iter().filter(|sample| sample.abs() > 256).count();
         assert!(voiced > 1500, "expected audible cue, got {voiced} samples");
         let peak = samples.iter().map(|sample| sample.abs()).max().unwrap_or(0);
-        assert!((10000..=20000).contains(&peak), "unexpected peak {peak}");
+        assert!((12000..=24000).contains(&peak), "unexpected peak {peak}");
 
-        let wav = typing_cue_wav();
-        assert_eq!(wav.len(), pcm.len() + 44);
-        assert_eq!(&wav[..4], b"RIFF");
-        assert_eq!(&wav[8..12], b"WAVE");
+        let header = crate::cache::wav_header(TYPING_CUE_RATE, pcm.len() as u32);
+        assert_eq!(&header[..4], b"RIFF");
+        assert_eq!(&header[8..12], b"WAVE");
+    }
+
+    #[test]
+    fn typing_cli_enables_and_disables_options() {
+        let dir = std::env::temp_dir().join(format!("mikra-typing-cli-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let paths = Paths {
+            config: dir.join("config.conf"),
+            data: PathBuf::from("data"),
+            cache: dir.join("cache"),
+        };
+        typing_command(&paths, "", &["enable".into(), "5".into()]).unwrap();
+        let enabled = Config::load(&paths).unwrap();
+        assert!(enabled.typing_sound);
+        assert_eq!(enabled.typing_interval_secs, 5);
+
+        typing_command(&paths, "", &["disable".into()]).unwrap();
+        let disabled = Config::load(&paths).unwrap();
+        assert!(!disabled.typing_sound);
+        assert_eq!(disabled.typing_interval_secs, 5);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

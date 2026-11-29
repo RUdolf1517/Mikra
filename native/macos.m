@@ -273,15 +273,19 @@ int ui_run(void *state, unsigned width, unsigned rows, unsigned hotkey, unsigned
         }];
         id change = [NSNotificationCenter.defaultCenter addObserverForName:NSControlTextDidChangeNotification
             object:field queue:nil usingBlock:^(__unused NSNotification *notification) { sync_editor(); }];
+        id selection = [NSNotificationCenter.defaultCenter addObserverForName:NSTextViewDidChangeSelectionNotification
+            object:nil queue:nil usingBlock:^(NSNotification *notification) {
+                if (panel.isVisible && notification.object == field.currentEditor) sync_editor();
+            }];
         NSTimer *timer = [NSTimer scheduledTimerWithTimeInterval:0.06 repeats:YES block:^(__unused NSTimer *active) {
             if (!done) {
-                sync_editor();
                 mikra_tick(app_state);
             }
         }];
         mikra_ready(app_state);
         [NSApp run];
         [timer invalidate];
+        [NSNotificationCenter.defaultCenter removeObserver:selection];
         [NSNotificationCenter.defaultCenter removeObserver:change];
         [NSEvent removeMonitor:monitor];
         UnregisterEventHotKey(live_hotkey);
