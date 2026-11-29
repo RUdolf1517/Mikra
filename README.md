@@ -134,6 +134,8 @@ mikra toggle                            # show or hide the panel (Fedora global 
 mikra updates [open | later | skip]     # check or manage release updates
 mikra languages [install | remove CODE]  # manage extra language packs (de, es, fr, he)
 mikra voices [list | install NAME...]    # list or install speech voices
+mikra cache [status | clear | warm]      # inspect, clear or warm the speech cache
+mikra translate [status | enable | disable] # manage >code translation consent
 mikra settings                          # open the configuration file in your editor
 mikra -i | --info                       # what Mikra is and what it promises
 mikra --check-deps                      # external programs Mikra needs at run time
@@ -178,6 +180,10 @@ mikra voices install denis       # download a specific voice by name
 On macOS the download runs through the system speech daemon in the background (or opens **System Settings → Accessibility → Spoken Content** if automatic download is unavailable). On Fedora, `mikra voices install` downloads standalone speech engines and voice packs into `~/.local/share/mikra/` so speech runs completely offline.
 
 **Saved phrases and triggers.** Add suggestion phrases directly in `config.conf` with `phrase = Добрый день, коллеги!` or `phrase.проверка = Секунду, сейчас проверю.` (typing either the phrase prefix or `проверка` offers the phrase for `Tab` completion, and configured phrases appear first when the panel opens). For one-step spoken shortcuts, add `trigger.пауза = Одну минуту, пожалуйста, я скоро вернусь.` — typing `пауза` previews the prepared text and pressing Enter speaks it directly (case-sensitive, surrounding spaces ignored).
+
+**Language prefix and translation (`>code`).** Start an input with `>ru`, `>en`, `>he`, `>de`, `>es`, or `>fr` (for example `>en Привет!` or `>de Hallo`) to speak in that target language without ever reading the prefix aloud. Only a `>` at the start of the line acts as a prefix; `>` inside regular text is spoken normally. If the text is already in the target language, Mikra speaks it directly offline. To translate across languages over HTTPS, opt in explicitly with `mikra translate enable` (or set `translate = true` in `config.conf`): Mikra previews the target language and translated text in the panel so you can press `Tab` to edit the translation or `Enter` to speak it, and keeps the draft open with an explanation if a language code, voice, network request, or audio target is unavailable.
+
+**Speech cache.** Mikra caches synthesized utterances in `$XDG_CACHE_HOME/mikra` (default `~/.cache/mikra`) keyed by text, voice/engine, language, speech `rate`, and `robotic` mode, so repeated words, saved phrases, and triggers play back immediately without re-synthesizing or using stale audio after settings change. Set `cache_mb` (default `64`, `0` disables caching) to bound disk usage with automatic eviction of older entries, set `cache_warmup = true` to pre-synthesize `phrases.txt`, `phrase.*`, and `trigger.*` in the background on startup, or manage the cache from the CLI with `mikra cache`, `mikra cache warm`, and `mikra cache clear`.
 
 **Monitoring.** Press `F3` to hear the virtual microphone through your current system playback device. On macOS, allow microphone access when prompted. On Fedora, monitoring uses `Mikra Microphone` and requires the `mikra_sink` audio target. Choose headphones or speakers as the system output. Monitoring is off at launch unless you set `monitor_on_start = true`.
 

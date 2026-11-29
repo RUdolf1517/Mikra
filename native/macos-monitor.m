@@ -46,7 +46,7 @@ static AudioDeviceID default_output(void) {
     return device;
 }
 
-static NSString *device_uid(AudioDeviceID device) {
+NSString *mikra_device_uid(AudioDeviceID device) {
     CFStringRef value = NULL;
     property(device, kAudioDevicePropertyDeviceUID, &value, sizeof(value));
     return CFBridgingRelease(value);
@@ -155,8 +155,8 @@ static void start_audio(NSString *name) {
         failed(@"The monitor needs an available virtual input such as BlackHole 2ch.");
         return;
     }
-    NSString *sourceUID = device_uid(source);
-    NSString *destinationUID = device_uid(destination);
+    NSString *sourceUID = mikra_device_uid(source);
+    NSString *destinationUID = mikra_device_uid(destination);
     if (!sourceUID || !destinationUID || contains_input(destination, source, sourceUID)) {
         failed(@"Select speakers or headphones as the system output before monitoring.");
         return;

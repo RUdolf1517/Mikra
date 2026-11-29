@@ -159,6 +159,9 @@ pub struct Config {
     pub language: Language,
     pub rate: u32,
     pub robotic: bool,
+    pub translate: bool,
+    pub cache_mb: u32,
+    pub cache_warmup: bool,
     pub voice_ru: String,
     pub voice_en: String,
     pub voice_he: String,
@@ -169,6 +172,7 @@ pub struct Config {
 pub struct Paths {
     pub config: PathBuf,
     pub data: PathBuf,
+    pub cache: PathBuf,
 }
 
 impl Paths {
@@ -203,6 +207,9 @@ impl Paths {
         let data_home = env::var_os("XDG_DATA_HOME")
             .filter(|path| Path::new(path).is_absolute())
             .map_or_else(|| Path::new(&home).join(".local/share"), PathBuf::from);
+        let cache_home = env::var_os("XDG_CACHE_HOME")
+            .filter(|path| Path::new(path).is_absolute())
+            .map_or_else(|| Path::new(&home).join(".cache"), PathBuf::from);
         let mut data = data_home.join("mikra");
         if !data.is_dir() {
             let exe = env::current_exe().map_err(|error| error.to_string())?;
@@ -216,6 +223,7 @@ impl Paths {
         Ok(Self {
             config: config_home.join("mikra/config.conf"),
             data,
+            cache: cache_home.join("mikra"),
         })
     }
 }
@@ -223,6 +231,38 @@ impl Paths {
 impl Config {
     pub fn trigger_for(&self, input: &str) -> Option<&str> {
         self.triggers.get(input.trim()).map(String::as_str)
+    }
+
+    pub fn warmup_texts(&self) -> Vec<String> {
+        let mut seen = std::collections::HashSet::new();
+        let mut items = Vec::new();
+        let mut push = |value: &str| {
+            let trimmed = value.trim();
+            if !trimmed.is_empty()
+                && !trimmed.contains('\0')
+                && trimmed.len() <= 1024
+                && seen.insert(trimmed.to_owned())
+            {
+                items.push(trimmed.to_owned());
+            }
+        };
+        for entry in &self.phrase_entries {
+            push(&entry.text);
+        }
+        if let Ok(contents) = fs::read_to_string(&self.phrases) {
+            for line in contents.lines() {
+                let line = line.trim();
+                if !line.starts_with('#') {
+                    push(line);
+                }
+            }
+        }
+        let mut triggers: Vec<&str> = self.triggers.values().map(String::as_str).collect();
+        triggers.sort_unstable();
+        for text in triggers {
+            push(text);
+        }
+        items
     }
 
     pub fn load(paths: &Paths) -> Result<Self, String> {
@@ -259,6 +299,9 @@ impl Config {
             language: Language::Auto,
             rate: 175,
             robotic: false,
+            translate: false,
+            cache_mb: 64,
+            cache_warmup: false,
             voice_ru: String::new(),
             voice_en: String::new(),
             voice_he: String::new(),
@@ -395,6 +438,21 @@ impl Config {
                         _ => return Err(error("robotic must be true or false")),
                     };
                 }
+                "translate" => {
+                    config.translate = match value {
+                        "true" => true,
+                        "false" => false,
+                        _ => return Err(error("translate must be true or false")),
+                    };
+                }
+                "cache_mb" => config.cache_mb = number(0, 2048)?,
+                "cache_warmup" => {
+                    config.cache_warmup = match value {
+                        "true" => true,
+                        "false" => false,
+                        _ => return Err(error("cache_warmup must be true or false")),
+                    };
+                }
                 "update_interval_hours" => config.update_interval_hours = number(0, 168)?,
                 "voice_ru" => config.voice_ru = value.into(),
                 "voice_en" => config.voice_en = value.into(),
@@ -459,14 +517,18 @@ mod tests {
         let paths = Paths {
             config: "/config/mikra/config.conf".into(),
             data: "/share/mikra".into(),
+            cache: "/cache/mikra".into(),
         };
         let config = Config::parse(
             &paths,
-            "phrases = custom.txt\naccept = Alt+1\nsettings = F3\nrobotic = true",
+            "phrases = custom.txt\naccept = Alt+1\nsettings = F3\nrobotic = true\ntranslate = true\ncache_mb = 32\ncache_warmup = true",
         )
         .unwrap();
         assert_eq!(config.phrases, Path::new("/config/mikra/custom.txt"));
         assert!(config.robotic);
+        assert!(config.translate);
+        assert_eq!(config.cache_mb, 32);
+        assert!(config.cache_warmup);
         assert_eq!(
             config.keys[2],
             Key {
@@ -487,6 +549,9 @@ mod tests {
             "up = Down",
             "rate = 90\nrate = 100",
             "robotic = maybe",
+            "translate = yes",
+            "cache_mb = 5000",
+            "cache_warmup = 1",
             "invalid = true",
         ] {
             assert!(Config::parse(&paths, invalid).is_err(), "{invalid}");
@@ -497,6 +562,7 @@ mod tests {
         let paths = Paths {
             config: "/config/mikra/config.conf".into(),
             data: "/share/mikra".into(),
+            cache: "/cache/mikra".into(),
         };
         let config = Config::parse(&paths, "trigger.пауза = Подождите = одну минуту.").unwrap();
         assert_eq!(
@@ -518,7 +584,7 @@ mod tests {
         }
         let with_phrases = Config::parse(
             &paths,
-            "phrase = Добрый день!\nphrase.проверка = Секунду, сейчас проверю.",
+            "phrase = Добрый день!\nphrase.проверка = Секунду, сейчас проверю.\ntrigger.пауза = Добрый день!",
         )
         .unwrap();
         assert_eq!(
@@ -534,6 +600,10 @@ mod tests {
                 },
             ]
         );
+        assert_eq!(
+            with_phrases.warmup_texts(),
+            ["Добрый день!", "Секунду, сейчас проверю."]
+        );
     }
 
     #[test]
@@ -541,6 +611,7 @@ mod tests {
         let paths = Paths {
             config: "/config/mikra/config.conf".into(),
             data: "/share/mikra".into(),
+            cache: "/cache/mikra".into(),
         };
         let explicit = Config::parse(&paths, "language = he\nvoice_he = Carmit").unwrap();
         assert_eq!(explicit.language, Language::He);

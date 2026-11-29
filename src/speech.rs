@@ -1,8 +1,11 @@
 use crate::{
-    config::{Config, Language},
+    cache::Cache,
+    config::{Config, Language, Paths},
     suggest::{is_cyrillic, is_hebrew},
 };
 use std::{
+    fs,
+    path::PathBuf,
     process::Command,
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -12,15 +15,15 @@ use std::{
 };
 
 #[cfg(target_os = "linux")]
-use crate::{config::Paths, voices};
+use crate::{cache::MAX_ENTRY_BYTES, voices};
 #[cfg(target_os = "macos")]
 use std::ffi::{c_char, c_int, c_void, CString};
 #[cfg(target_os = "linux")]
 use std::{
     env,
     ffi::OsString,
-    io::Write,
-    path::{Path, PathBuf},
+    io::{Read, Write},
+    path::Path,
     process::{Child, Stdio},
     time::Duration,
 };
@@ -35,6 +38,7 @@ pub struct Speech {
     has_he_pack: bool,
     extra_voice: String,
     device: String,
+    cache: Cache,
     #[cfg(target_os = "linux")]
     robotic: bool,
     #[cfg(target_os = "linux")]
@@ -114,7 +118,7 @@ fn wait_for(label: &str, child: &mut Child, cancel: &AtomicBool) -> Result<(), S
 }
 
 impl Speech {
-    pub fn new(config: &Config) -> Self {
+    pub fn new(config: &Config, paths: &Paths) -> Self {
         Self {
             language: config.language,
             rate: config.rate.to_string(),
@@ -124,6 +128,7 @@ impl Speech {
             has_he_pack: config.he.is_some(),
             extra_voice: config.voice.clone(),
             device: config.device.clone(),
+            cache: Cache::new(paths.cache.clone(), config.cache_mb),
             #[cfg(target_os = "linux")]
             robotic: config.robotic,
             #[cfg(target_os = "linux")]
@@ -147,6 +152,12 @@ impl Speech {
             Language::He => "",
             _ => &self.extra_voice,
         }
+    }
+
+    pub fn check_ready(&self, language: Language) -> Result<(), String> {
+        self.target()?;
+        self.check_voice(language)?;
+        Ok(())
     }
 
     pub fn check(&self) -> Result<(), String> {
@@ -188,6 +199,15 @@ impl Speech {
     }
 
     pub fn submit(&self, text: String, previous: Option<Job>) -> Result<Job, String> {
+        self.submit_with_language(text, None, previous)
+    }
+
+    pub fn submit_with_language(
+        &self,
+        text: String,
+        forced: Option<Language>,
+        previous: Option<Job>,
+    ) -> Result<Job, String> {
         let speech = self.clone();
         let cancel = Arc::new(AtomicBool::new(false));
         let worker_cancel = Arc::clone(&cancel);
@@ -202,12 +222,44 @@ impl Speech {
                 let response = if worker_cancel.load(Ordering::Relaxed) {
                     Err("Speech cancelled".into())
                 } else {
-                    speech.play(&text, &worker_cancel)
+                    speech.play(&text, forced, &worker_cancel)
                 };
                 let _ = sender.send(response);
             })
             .map_err(|error| format!("Could not start speech: {error}"))?;
         Ok(Job { cancel, result })
+    }
+
+    pub fn warm_blocking(&self, texts: &[String]) -> Result<usize, String> {
+        let cancel = AtomicBool::new(false);
+        let mut warmed = 0usize;
+        for text in texts {
+            if self.warm_one(self.detect_language(text), text, &cancel)? {
+                warmed += 1;
+            }
+        }
+        Ok(warmed)
+    }
+
+    pub fn spawn_warmup(&self, texts: Vec<String>) -> Option<Arc<AtomicBool>> {
+        if !self.cache.enabled() || texts.is_empty() {
+            return None;
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        let worker_cancel = Arc::clone(&cancel);
+        let speech = self.clone();
+        thread::Builder::new()
+            .name("mikra-warmup".into())
+            .spawn(move || {
+                for text in texts {
+                    if worker_cancel.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let _ = speech.warm_one(speech.detect_language(&text), &text, &worker_cancel);
+                }
+            })
+            .ok()?;
+        Some(cancel)
     }
 }
 
@@ -280,6 +332,20 @@ fn select_macos_voice<'list>(
 #[cfg(target_os = "macos")]
 extern "C" {
     fn mikra_speech_output(name: *const c_char) -> u32;
+    fn mikra_synthesize_file(
+        voice: *const c_char,
+        rate: f32,
+        text: *const c_char,
+        output_path: *const c_char,
+        cancelled: extern "C" fn(*const c_void) -> bool,
+        context: *const c_void,
+    ) -> c_int;
+    fn mikra_play_file(
+        device: u32,
+        path: *const c_char,
+        cancelled: extern "C" fn(*const c_void) -> bool,
+        context: *const c_void,
+    ) -> c_int;
     fn mikra_speak_words(
         device: u32,
         voice: *const c_char,
@@ -292,12 +358,20 @@ extern "C" {
 }
 
 #[cfg(target_os = "macos")]
+extern "C" fn macos_cancelled(context: *const c_void) -> bool {
+    unsafe { &*context.cast::<AtomicBool>() }.load(Ordering::Relaxed)
+}
+
+#[cfg(target_os = "macos")]
 impl Speech {
     fn output_id(&self) -> Result<u32, String> {
         let name = CString::new(self.device.as_str()).expect("validated device");
         let device = unsafe { mikra_speech_output(name.as_ptr()) };
         if device == 0 {
-            Err(format!("Audio device {:?} is missing or ambiguous. Select the exact name of BlackHole 2ch.", self.device))
+            Err(format!(
+                "Audio device {:?} is missing or ambiguous. Select the exact name of BlackHole 2ch.",
+                self.device
+            ))
         } else {
             Ok(device)
         }
@@ -323,25 +397,134 @@ impl Speech {
                 if !requested.is_empty() {
                     format!("macOS voice {requested:?} is not installed.")
                 } else if language == Language::Ru {
-                    "Install the Russian voice Yuri in System Settings → Accessibility → Read & Speak.".into()
+                    "Install the Russian voice Yuri in System Settings → Accessibility → Read & Speak."
+                        .into()
                 } else if language == Language::En {
-                    "Install a male English voice such as Daniel in System Settings → Accessibility → Read & Speak.".into()
+                    "Install a male English voice such as Daniel in System Settings → Accessibility → Read & Speak."
+                        .into()
                 } else if language == Language::He {
-                    "Install the Hebrew voice Carmit with `mikra voices install Carmit` or in System Settings → Accessibility → Read & Speak.".into()
+                    "Install the Hebrew voice Carmit with `mikra voices install Carmit` or in System Settings → Accessibility → Read & Speak."
+                        .into()
                 } else {
-                    format!("Install a {} system voice in Accessibility → Read & Speak. Set voice in config.conf to select it.", language.code())
+                    format!(
+                        "Install a {} system voice in Accessibility → Read & Speak. Set voice in config.conf to select it.",
+                        language.code()
+                    )
                 }
             })
     }
 
-    fn play(&self, text: &str, cancel: &AtomicBool) -> Result<(), String> {
-        extern "C" fn cancelled(context: *const c_void) -> bool {
-            unsafe { &*context.cast::<AtomicBool>() }.load(Ordering::Relaxed)
+    fn cache_entry(&self, voice: &str, language: Language, text: &str) -> Option<PathBuf> {
+        (self.cache.enabled() && text.len() <= 1024).then(|| {
+            self.cache.entry_path(
+                &format!("macos:{voice}"),
+                language.code(),
+                &self.rate,
+                false,
+                text,
+            )
+        })
+    }
+
+    fn synthesize_to_cache(
+        &self,
+        voice: &str,
+        text: &str,
+        destination: &std::path::Path,
+        cancel: &AtomicBool,
+    ) -> Result<(), String> {
+        let staged = self.cache.staged_path(destination)?;
+        let c_voice = CString::new(voice).map_err(|error| error.to_string())?;
+        let utterance = text
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .replace("[[", "[ [");
+        let c_text = CString::new(utterance).map_err(|error| error.to_string())?;
+        let staged_str = staged.to_str().ok_or("Cache path is not valid UTF-8.")?;
+        let c_out = CString::new(staged_str).map_err(|error| error.to_string())?;
+        let status = unsafe {
+            mikra_synthesize_file(
+                c_voice.as_ptr(),
+                self.rate.parse().expect("validated rate"),
+                c_text.as_ptr(),
+                c_out.as_ptr(),
+                macos_cancelled,
+                std::ptr::from_ref(cancel).cast(),
+            )
+        };
+        if status != 0 {
+            let _ = fs::remove_file(&staged);
+            return Err(match status {
+                1 => "Speech cancelled".into(),
+                2 => format!("Could not initialize voice {voice:?}."),
+                _ => "Could not synthesize speech to cache.".into(),
+            });
+        }
+        self.cache.finalize_staged(&staged, destination)
+    }
+
+    fn warm_one(
+        &self,
+        language: Language,
+        text: &str,
+        cancel: &AtomicBool,
+    ) -> Result<bool, String> {
+        let voice = self.voice(language)?;
+        let Some(destination) = self.cache_entry(&voice, language, text) else {
+            return Ok(false);
+        };
+        if destination.is_file() {
+            return Ok(false);
+        }
+        self.synthesize_to_cache(&voice, text, &destination, cancel)?;
+        Ok(destination.is_file())
+    }
+
+    fn play(
+        &self,
+        text: &str,
+        forced: Option<Language>,
+        cancel: &AtomicBool,
+    ) -> Result<(), String> {
+        let device = self.output_id()?;
+        let language = forced.unwrap_or_else(|| self.detect_language(text));
+        let voice_name = self.voice(language)?;
+        let cache_dest = self.cache_entry(&voice_name, language, text);
+
+        if let Some(dest) = &cache_dest {
+            if self.cache.lookup(dest).is_none() {
+                if let Err(error) = self.synthesize_to_cache(&voice_name, text, dest, cancel) {
+                    if cancel.load(Ordering::Relaxed) {
+                        return Err(error);
+                    }
+                }
+            }
+            if let Some(hit) = self.cache.lookup(dest) {
+                if let Some(hit_str) = hit.to_str() {
+                    if let Ok(c_path) = CString::new(hit_str) {
+                        let status = unsafe {
+                            mikra_play_file(
+                                device,
+                                c_path.as_ptr(),
+                                macos_cancelled,
+                                std::ptr::from_ref(cancel).cast(),
+                            )
+                        };
+                        match status {
+                            0 => return Ok(()),
+                            1 => return Err("Speech cancelled".into()),
+                            3 => return Err("The selected audio output is unavailable.".into()),
+                            _ => {
+                                let _ = fs::remove_file(&hit);
+                            }
+                        }
+                    }
+                }
+            }
         }
 
-        let device = self.output_id()?;
-        let voice = self.voice(self.detect_language(text))?;
-        let voice = CString::new(voice).map_err(|error| error.to_string())?;
+        let voice = CString::new(voice_name).map_err(|error| error.to_string())?;
         let words = text
             .split_whitespace()
             .map(|word| {
@@ -357,7 +540,7 @@ impl Speech {
                 self.rate.parse().expect("validated rate"),
                 pointers.as_ptr(),
                 pointers.len(),
-                cancelled,
+                macos_cancelled,
                 std::ptr::from_ref(cancel).cast(),
             )
         };
@@ -388,6 +571,25 @@ enum LinuxEngine {
     Espeak {
         voice: String,
     },
+}
+
+#[cfg(target_os = "linux")]
+impl LinuxEngine {
+    fn cache_id(&self) -> String {
+        match self {
+            Self::Piper { model, .. } => format!("piper:{}", model.display()),
+            Self::Rhvoice {
+                profile, data_dir, ..
+            } => format!(
+                "rhvoice:{profile}:{}",
+                data_dir
+                    .as_deref()
+                    .and_then(|path| path.to_str())
+                    .unwrap_or("")
+            ),
+            Self::Espeak { voice } => format!("espeak:{voice}"),
+        }
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -583,41 +785,19 @@ impl Speech {
         }
     }
 
-    fn play(&self, text: &str, cancel: &AtomicBool) -> Result<(), String> {
-        let device = self.target()?;
-        let engine = self.engine(self.detect_language(text))?;
-        if cancel.load(Ordering::Relaxed) {
-            return Err("Speech cancelled".into());
-        }
-        match engine {
-            LinuxEngine::Piper { binary, model } => {
-                self.play_piper(&binary, &model, &device, text, cancel)
-            }
-            LinuxEngine::Rhvoice {
-                binary,
-                profile,
-                data_dir,
-            } => self.play_rhvoice(
-                &binary,
-                &profile,
-                data_dir.as_deref(),
-                &device,
+    fn cache_entry(&self, engine: &LinuxEngine, lang: Language, text: &str) -> Option<PathBuf> {
+        (self.cache.enabled() && text.len() <= 1024).then(|| {
+            self.cache.entry_path(
+                &engine.cache_id(),
+                lang.code(),
+                &self.rate,
+                self.robotic,
                 text,
-                cancel,
-            ),
-            LinuxEngine::Espeak { voice } => self.play_espeak(&voice, &device, text, cancel),
-        }
+            )
+        })
     }
 
-    fn play_piper(
-        &self,
-        binary: &Path,
-        model: &Path,
-        device: &str,
-        text: &str,
-        cancel: &AtomicBool,
-    ) -> Result<(), String> {
-        let sample_rate = voices::model_sample_rate(model);
+    fn build_piper_synth(&self, binary: &Path, model: &Path) -> Command {
         let wpm: f32 = self.rate.parse().unwrap_or(175.0);
         let length_scale = format!("{:.2}", (175.0 / wpm).clamp(0.4, 2.2));
         let mut command = piper_command(binary);
@@ -635,10 +815,146 @@ impl Speech {
                 "0.12",
             ]);
         }
+        command.arg("--output-raw");
         command
-            .arg("--output-raw")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped());
+    }
+
+    fn build_rhvoice_synth(
+        &self,
+        binary: &Path,
+        profile: &str,
+        data_dir: Option<&Path>,
+    ) -> Command {
+        let wpm: f32 = self.rate.parse().unwrap_or(175.0);
+        let rate_percent = ((wpm / 175.0) * 100.0).round().clamp(50.0, 200.0) as u32;
+        let mut command = rhvoice_command(binary, data_dir);
+        command.args(["-p", profile, "-r", &rate_percent.to_string(), "-o", "-"]);
+        command
+    }
+
+    fn build_espeak_synth(&self, voice: &str) -> Command {
+        let mut command = Command::new("espeak-ng");
+        command.args(["-v", voice, "-s", &self.rate]);
+        if self.robotic {
+            command.args(["-p", "38", "-g", "3"]);
+        }
+        command.args(["--stdin", "--stdout"]);
+        command
+    }
+
+    fn warm_one(
+        &self,
+        language: Language,
+        text: &str,
+        cancel: &AtomicBool,
+    ) -> Result<bool, String> {
+        let engine = self.engine(language)?;
+        let Some(destination) = self.cache_entry(&engine, language, text) else {
+            return Ok(false);
+        };
+        if destination.is_file() {
+            return Ok(false);
+        }
+        let (sample_rate, pcm) = match &engine {
+            LinuxEngine::Piper { binary, model } => {
+                let rate = voices::model_sample_rate(model);
+                let mut cmd = self.build_piper_synth(binary, model);
+                let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                let pcm = synthesize_raw_pcm(&mut cmd, "Piper", &line, false, cancel)?;
+                (rate, pcm)
+            }
+            LinuxEngine::Rhvoice {
+                binary,
+                profile,
+                data_dir,
+            } => {
+                let mut cmd = self.build_rhvoice_synth(binary, profile, data_dir.as_deref());
+                synthesize_wav_pcm(&mut cmd, "RHVoice", text, cancel)?
+            }
+            LinuxEngine::Espeak { voice } => {
+                let mut cmd = self.build_espeak_synth(voice);
+                synthesize_wav_pcm(&mut cmd, "eSpeak NG", text, cancel)?
+            }
+        };
+        if pcm.is_empty() {
+            return Ok(false);
+        }
+        self.cache.store_wav_pcm(&destination, sample_rate, &pcm)?;
+        Ok(destination.is_file())
+    }
+
+    fn play(
+        &self,
+        text: &str,
+        forced: Option<Language>,
+        cancel: &AtomicBool,
+    ) -> Result<(), String> {
+        let device = self.target()?;
+        let language = forced.unwrap_or_else(|| self.detect_language(text));
+        let engine = self.engine(language)?;
+        if cancel.load(Ordering::Relaxed) {
+            return Err("Speech cancelled".into());
+        }
+        let cache_dest = self.cache_entry(&engine, language, text);
+        if let Some(hit) = cache_dest.as_deref().and_then(|path| self.cache.lookup(path)) {
+            if let Ok(mut file) = fs::File::open(&hit) {
+                match wav_rate(&mut file, "Cached speech") {
+                    Ok(Some(sample_rate)) => {
+                        return stream_to_pw_play(&mut file, sample_rate, &device, None, cancel);
+                    }
+                    _ => {
+                        let _ = fs::remove_file(&hit);
+                    }
+                }
+            }
+        }
+
+        let record = cache_dest.is_some();
+        match engine {
+            LinuxEngine::Piper { binary, model } => {
+                self.play_piper(&binary, &model, &device, text, cache_dest.as_deref(), cancel)
+            }
+            LinuxEngine::Rhvoice {
+                binary,
+                profile,
+                data_dir,
+            } => {
+                let mut cmd = self.build_rhvoice_synth(&binary, &profile, data_dir.as_deref());
+                play_wav_stream(
+                    &mut cmd,
+                    "RHVoice",
+                    &device,
+                    text,
+                    record.then_some((&self.cache, cache_dest.as_deref().unwrap())),
+                    cancel,
+                )
+            }
+            LinuxEngine::Espeak { voice } => {
+                let mut cmd = self.build_espeak_synth(&voice);
+                play_wav_stream(
+                    &mut cmd,
+                    "eSpeak NG",
+                    &device,
+                    text,
+                    record.then_some((&self.cache, cache_dest.as_deref().unwrap())),
+                    cancel,
+                )
+            }
+        }
+    }
+
+    fn play_piper(
+        &self,
+        binary: &Path,
+        model: &Path,
+        device: &str,
+        text: &str,
+        cache_dest: Option<&Path>,
+        cancel: &AtomicBool,
+    ) -> Result<(), String> {
+        let sample_rate = voices::model_sample_rate(model);
+        let mut command = self.build_piper_synth(binary, model);
+        command.stdin(Stdio::piped()).stdout(Stdio::piped());
         let mut synth = start(&mut command, "Piper")?;
         let mut input = synth.stdin.take().unwrap();
         let mut audio = synth.stdout.take().unwrap();
@@ -655,8 +971,15 @@ impl Speech {
                     return Err(format!("Could not feed speech: {error}"));
                 }
             };
+            let mut captured_pcm = cache_dest.map(|_| Vec::new());
             let result = (|| {
-                stream_to_pw_play(&mut audio, sample_rate, device, cancel)?;
+                stream_to_pw_play(
+                    &mut audio,
+                    sample_rate,
+                    device,
+                    captured_pcm.as_mut(),
+                    cancel,
+                )?;
                 wait_for("Piper", &mut synth, cancel)
             })();
             if result.is_err() {
@@ -665,41 +988,131 @@ impl Speech {
             let feed = feed
                 .join()
                 .map_err(|_| "The speech input worker failed.".to_owned())?;
-            result.and_then(|()| feed.map_err(|error| format!("Could not feed speech: {error}")))
+            let final_res = result
+                .and_then(|()| feed.map_err(|error| format!("Could not feed speech: {error}")));
+            if final_res.is_ok() {
+                if let (Some(dest), Some(pcm)) = (cache_dest, captured_pcm) {
+                    let _ = self.cache.store_wav_pcm(dest, sample_rate, &pcm);
+                }
+            }
+            final_res
         })
     }
+}
 
-    fn play_rhvoice(
-        &self,
-        binary: &Path,
-        profile: &str,
-        data_dir: Option<&Path>,
-        device: &str,
-        text: &str,
-        cancel: &AtomicBool,
-    ) -> Result<(), String> {
-        let wpm: f32 = self.rate.parse().unwrap_or(175.0);
-        let rate_percent = ((wpm / 175.0) * 100.0).round().clamp(50.0, 200.0) as u32;
-        let mut command = rhvoice_command(binary, data_dir);
-        command.args(["-p", profile, "-r", &rate_percent.to_string(), "-o", "-"]);
-        play_wav_stream(&mut command, "RHVoice", device, text, cancel)
-    }
-
-    fn play_espeak(
-        &self,
-        voice: &str,
-        device: &str,
-        text: &str,
-        cancel: &AtomicBool,
-    ) -> Result<(), String> {
-        let mut command = Command::new("espeak-ng");
-        command.args(["-v", voice, "-s", &self.rate]);
-        if self.robotic {
-            command.args(["-p", "38", "-g", "3"]);
+#[cfg(target_os = "linux")]
+fn read_stream_checked(
+    audio: &mut impl Read,
+    cancel: &AtomicBool,
+    label: &str,
+) -> Result<Vec<u8>, String> {
+    let mut pcm = Vec::new();
+    let mut buffer = [0u8; 4096];
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            return Err("Speech cancelled".into());
         }
-        command.args(["--stdin", "--stdout"]);
-        play_wav_stream(&mut command, "eSpeak NG", device, text, cancel)
+        match audio.read(&mut buffer) {
+            Ok(0) => return Ok(pcm),
+            Ok(count) => {
+                if pcm.len().saturating_add(count) > MAX_ENTRY_BYTES {
+                    return Err(format!("{label} exceeded cache size limit."));
+                }
+                pcm.extend_from_slice(&buffer[..count]);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(format!("Could not read {label} audio: {error}")),
+        }
     }
+}
+
+#[cfg(target_os = "linux")]
+fn synthesize_raw_pcm(
+    command: &mut Command,
+    label: &str,
+    text: &str,
+    has_wav_header: bool,
+    cancel: &AtomicBool,
+) -> Result<Vec<u8>, String> {
+    command.stdin(Stdio::piped()).stdout(Stdio::piped());
+    let mut synth = start(command, label)?;
+    let mut input = synth.stdin.take().unwrap();
+    let mut audio = synth.stdout.take().unwrap();
+    let line = text.to_owned();
+
+    thread::scope(|scope| {
+        let feed = match thread::Builder::new()
+            .spawn_scoped(scope, move || -> std::io::Result<()> {
+                writeln!(input, "{line}")
+            }) {
+            Ok(feed) => feed,
+            Err(error) => {
+                stop(&mut synth);
+                return Err(format!("Could not feed speech: {error}"));
+            }
+        };
+        let result = (|| {
+            if has_wav_header && wav_rate(&mut audio, label)?.is_none() {
+                wait_for(label, &mut synth, cancel)?;
+                return Ok(Vec::new());
+            }
+            let pcm = read_stream_checked(&mut audio, cancel, label)?;
+            wait_for(label, &mut synth, cancel)?;
+            Ok(pcm)
+        })();
+        if result.is_err() {
+            stop(&mut synth);
+        }
+        let feed = feed
+            .join()
+            .map_err(|_| "The speech input worker failed.".to_owned())?;
+        feed.map_err(|error| format!("Could not feed speech: {error}"))?;
+        result
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn synthesize_wav_pcm(
+    command: &mut Command,
+    label: &str,
+    text: &str,
+    cancel: &AtomicBool,
+) -> Result<(u32, Vec<u8>), String> {
+    command.stdin(Stdio::piped()).stdout(Stdio::piped());
+    let mut synth = start(command, label)?;
+    let mut input = synth.stdin.take().unwrap();
+    let mut audio = synth.stdout.take().unwrap();
+    let line = text.to_owned();
+
+    thread::scope(|scope| {
+        let feed = match thread::Builder::new()
+            .spawn_scoped(scope, move || -> std::io::Result<()> {
+                writeln!(input, "{line}")
+            }) {
+            Ok(feed) => feed,
+            Err(error) => {
+                stop(&mut synth);
+                return Err(format!("Could not feed speech: {error}"));
+            }
+        };
+        let result = (|| {
+            let Some(rate) = wav_rate(&mut audio, label)? else {
+                wait_for(label, &mut synth, cancel)?;
+                return Ok((22050, Vec::new()));
+            };
+            let pcm = read_stream_checked(&mut audio, cancel, label)?;
+            wait_for(label, &mut synth, cancel)?;
+            Ok((rate, pcm))
+        })();
+        if result.is_err() {
+            stop(&mut synth);
+        }
+        let feed = feed
+            .join()
+            .map_err(|_| "The speech input worker failed.".to_owned())?;
+        feed.map_err(|error| format!("Could not feed speech: {error}"))?;
+        result
+    })
 }
 
 #[cfg(target_os = "linux")]
@@ -716,9 +1129,10 @@ fn write_silence(output: &mut impl Write, sample_rate: u32, millis: u32) -> std:
 
 #[cfg(target_os = "linux")]
 fn stream_to_pw_play(
-    audio: &mut impl std::io::Read,
+    audio: &mut impl Read,
     sample_rate: u32,
     device: &str,
+    mut capture: Option<&mut Vec<u8>>,
     cancel: &AtomicBool,
 ) -> Result<(), String> {
     let rate = sample_rate.to_string();
@@ -759,6 +1173,13 @@ fn stream_to_pw_play(
                     sink.write_all(&buffer[..count])
                         .map_err(|error| format!("pw-play: {error}"))?;
                     total_bytes = total_bytes.wrapping_add(count);
+                    if let Some(pcm) = capture.as_mut() {
+                        if pcm.len().saturating_add(count) <= MAX_ENTRY_BYTES {
+                            pcm.extend_from_slice(&buffer[..count]);
+                        } else {
+                            capture = None;
+                        }
+                    }
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
                 Err(error) => return Err(format!("Could not read speech audio: {error}")),
@@ -784,6 +1205,7 @@ fn play_wav_stream(
     label: &str,
     device: &str,
     text: &str,
+    cache_target: Option<(&Cache, &Path)>,
     cancel: &AtomicBool,
 ) -> Result<(), String> {
     command.stdin(Stdio::piped()).stdout(Stdio::piped());
@@ -802,9 +1224,18 @@ fn play_wav_stream(
                 return Err(format!("Could not feed speech: {error}"));
             }
         };
+        let mut captured_pcm = cache_target.map(|_| Vec::new());
+        let mut detected_rate = None;
         let result = (|| {
             if let Some(sample_rate) = wav_rate(&mut audio, label)? {
-                stream_to_pw_play(&mut audio, sample_rate, device, cancel)?;
+                detected_rate = Some(sample_rate);
+                stream_to_pw_play(
+                    &mut audio,
+                    sample_rate,
+                    device,
+                    captured_pcm.as_mut(),
+                    cancel,
+                )?;
             }
             wait_for(label, &mut synth, cancel)
         })();
@@ -814,7 +1245,16 @@ fn play_wav_stream(
         let feed = feed
             .join()
             .map_err(|_| "The speech input worker failed.".to_owned())?;
-        result.and_then(|()| feed.map_err(|error| format!("Could not feed speech: {error}")))
+        let final_res =
+            result.and_then(|()| feed.map_err(|error| format!("Could not feed speech: {error}")));
+        if final_res.is_ok() {
+            if let (Some((cache, dest)), Some(rate), Some(pcm)) =
+                (cache_target, detected_rate, captured_pcm)
+            {
+                let _ = cache.store_wav_pcm(dest, rate, &pcm);
+            }
+        }
+        final_res
     })
 }
 
@@ -863,7 +1303,6 @@ fn wav_rate(audio: &mut impl std::io::Read, label: &str) -> Result<Option<u32>, 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::Paths;
     #[cfg(target_os = "macos")]
     use std::time::Duration;
 
@@ -930,17 +1369,33 @@ mod tests {
     #[test]
     #[ignore = "requires the platform virtual microphone"]
     fn virtual_microphone() {
-        let config = Config::load(&Paths::resolve().unwrap()).unwrap();
-        let speech = Speech::new(&config);
+        let paths = Paths::resolve().unwrap();
+        let config = Config::load(&paths).unwrap();
+        let speech = Speech::new(&config, &paths);
         speech.check().unwrap();
+        let warmed = speech
+            .warm_blocking(&["Добрый день, это тест.".into()])
+            .unwrap();
+        assert_eq!(warmed, 1);
+        assert_eq!(
+            speech
+                .warm_blocking(&["Добрый день, это тест.".into()])
+                .unwrap(),
+            0
+        );
         #[cfg(target_os = "linux")]
         let samples: &[&str] = &[
             "Добрый день, это тест.",
             "Hello, this is a test.",
             "שלום, זו בדיקה.",
+            "Hello, this is a test.",
         ];
         #[cfg(not(target_os = "linux"))]
-        let samples: &[&str] = &["Добрый день, это тест.", "Hello, this is a test."];
+        let samples: &[&str] = &[
+            "Добрый день, это тест.",
+            "Hello, this is a test.",
+            "Hello, this is a test.",
+        ];
         for &text in samples {
             let job = speech.submit(text.into(), None).unwrap();
             job.result
@@ -953,8 +1408,9 @@ mod tests {
     #[test]
     #[ignore = "requires the platform virtual microphone"]
     fn replaces_speech_and_reports_missing_device() {
-        let config = Config::load(&Paths::resolve().unwrap()).unwrap();
-        let mut speech = Speech::new(&config);
+        let paths = Paths::resolve().unwrap();
+        let config = Config::load(&paths).unwrap();
+        let mut speech = Speech::new(&config, &paths);
         let long = speech
             .submit(
                 "This utterance is intentionally very long. ".repeat(30),
