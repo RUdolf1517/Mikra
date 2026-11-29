@@ -98,6 +98,7 @@ jobs:
           }
 
           capture_audio mikra_microphone speech::tests::virtual_microphone "$RUNNER_TEMP/mikra-test.wav"
+          capture_audio mikra_microphone speech::tests::typing_cue_virtual_microphone "$RUNNER_TEMP/mikra-typing.wav"
           test "$(pactl get-default-sink)" = mikra_monitor_test
           capture_audio mikra_monitor_test.monitor monitor::tests::monitor_real_pipeline "$RUNNER_TEMP/mikra-monitor.wav"
           SESSION

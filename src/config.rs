@@ -144,6 +144,8 @@ pub struct Config {
     pub hotkey: Key,
     pub keys: [Key; 8],
     pub monitor_on_start: bool,
+    pub typing_sound: bool,
+    pub typing_interval_secs: u32,
     pub update_interval_hours: u32,
     pub width: u32,
     pub suggestions: usize,
@@ -284,6 +286,8 @@ impl Config {
             ]
             .map(|key| Key::parse(key).unwrap()),
             monitor_on_start: false,
+            typing_sound: false,
+            typing_interval_secs: 3,
             update_interval_hours: 0,
             width: 580,
             suggestions: MIN_SUGGESTIONS,
@@ -396,6 +400,14 @@ impl Config {
                         _ => return Err(error("monitor_on_start must be true or false")),
                     };
                 }
+                "typing_sound" => {
+                    config.typing_sound = match value {
+                        "true" => true,
+                        "false" => false,
+                        _ => return Err(error("typing_sound must be true or false")),
+                    };
+                }
+                "typing_interval_secs" => config.typing_interval_secs = number(1, 30)?,
                 "width" => config.width = number(280, 1200)?,
                 "suggestions" => {
                     config.suggestions =
@@ -521,7 +533,7 @@ mod tests {
         };
         let config = Config::parse(
             &paths,
-            "phrases = custom.txt\naccept = Alt+1\nsettings = F3\nrobotic = true\ntranslate = true\ncache_mb = 32\ncache_warmup = true",
+            "phrases = custom.txt\naccept = Alt+1\nsettings = F3\nrobotic = true\ntranslate = true\ncache_mb = 32\ncache_warmup = true\ntyping_sound = true\ntyping_interval_secs = 5",
         )
         .unwrap();
         assert_eq!(config.phrases, Path::new("/config/mikra/custom.txt"));
@@ -529,6 +541,8 @@ mod tests {
         assert!(config.translate);
         assert_eq!(config.cache_mb, 32);
         assert!(config.cache_warmup);
+        assert!(config.typing_sound);
+        assert_eq!(config.typing_interval_secs, 5);
         assert_eq!(
             config.keys[2],
             Key {
@@ -552,6 +566,9 @@ mod tests {
             "translate = yes",
             "cache_mb = 5000",
             "cache_warmup = 1",
+            "typing_sound = yes",
+            "typing_interval_secs = 0",
+            "typing_interval_secs = 31",
             "invalid = true",
         ] {
             assert!(Config::parse(&paths, invalid).is_err(), "{invalid}");

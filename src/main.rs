@@ -20,7 +20,7 @@ use std::{
         mpsc::TryRecvError,
         Arc,
     },
-    time::SystemTime,
+    time::{Duration, Instant, SystemTime},
 };
 use suggest::{Dictionary, Suggestion};
 
@@ -66,6 +66,8 @@ struct App {
     suggestions: Vec<Suggestion>,
     selected: usize,
     playing: Option<Playing>,
+    typing_job: Option<Job>,
+    last_typing_cue: Option<Instant>,
     monitor: Monitor,
     monitor_status: Status,
     notice: String,
@@ -93,6 +95,23 @@ fn truncate_preview(text: &str) -> String {
         out.push('…');
     }
     out
+}
+
+fn should_trigger_typing_cue(
+    enabled: bool,
+    is_speaking: bool,
+    old_text: &str,
+    new_text: &str,
+    last_cue: Option<Instant>,
+    now: Instant,
+    interval: Duration,
+) -> bool {
+    enabled
+        && !is_speaking
+        && new_text != old_text
+        && !new_text.trim().is_empty()
+        && new_text.chars().count() >= old_text.chars().count()
+        && last_cue.is_none_or(|prev| now.saturating_duration_since(prev) >= interval)
 }
 
 impl App {
@@ -154,16 +173,46 @@ impl App {
         self.refresh();
     }
 
+    fn maybe_play_typing_cue(&mut self, old_text: &str, new_text: &str) {
+        let now = Instant::now();
+        let interval = Duration::from_secs(u64::from(self.config.typing_interval_secs));
+        if !should_trigger_typing_cue(
+            self.config.typing_sound,
+            self.playing.is_some(),
+            old_text,
+            new_text,
+            self.last_typing_cue,
+            now,
+            interval,
+        ) {
+            return;
+        }
+        if let Some(active) = &self.typing_job {
+            match active.result.try_recv() {
+                Err(TryRecvError::Empty) => return,
+                Ok(_) | Err(TryRecvError::Disconnected) => self.typing_job = None,
+            }
+        }
+        if let Ok(job) = self.speech.submit_typing_cue() {
+            self.last_typing_cue = Some(now);
+            self.typing_job = Some(job);
+        }
+    }
+
     fn update(&mut self, text: &str, caret: usize) {
         if !text.is_char_boundary(caret) || (text == self.text && caret == self.caret) {
             return;
         }
         if text != self.text {
+            let previous = std::mem::replace(&mut self.text, text.to_owned());
             self.revision = self.revision.wrapping_add(1);
-            self.text.clear();
-            self.text.push_str(text);
             if self.notice != "Speaking…" {
                 self.notice.clear();
+            }
+            if text.trim().is_empty() {
+                self.last_typing_cue = None;
+            } else {
+                self.maybe_play_typing_cue(&previous, text);
             }
         }
         self.caret = caret;
@@ -358,11 +407,14 @@ impl App {
             self.notice("The suggestion would make the text too long.");
             return;
         }
+        let previous = self.text.clone();
         self.caret = suggestion.range.start + suggestion.text.len();
         self.text
             .replace_range(suggestion.range.clone(), &suggestion.text);
         self.revision = self.revision.wrapping_add(1);
         self.selected = 0;
+        let current = self.text.clone();
+        self.maybe_play_typing_cue(&previous, &current);
         self.set_field();
         self.refresh();
     }
@@ -372,6 +424,10 @@ impl App {
             self.notice("Text is too long. Enter up to 16 KiB of UTF-8 text.");
             return;
         }
+        if let Some(cue) = self.typing_job.take() {
+            cue.cancel_and_wait();
+        }
+        self.last_typing_cue = None;
         let previous = self.playing.take().map(|playing| playing.job);
         match self.speech.submit_with_language(spoken, forced, previous) {
             Ok(job) => {
@@ -484,6 +540,13 @@ impl App {
         self.config_tick = self.config_tick.wrapping_add(1);
         if self.config_tick & 15 == 0 {
             self.reload_config_if_changed();
+        }
+        if self
+            .typing_job
+            .as_ref()
+            .is_some_and(|job| !matches!(job.result.try_recv(), Err(TryRecvError::Empty)))
+        {
+            self.typing_job = None;
         }
         if self.translator.poll() {
             self.refresh();
@@ -760,6 +823,8 @@ fn run_app(background: bool) -> Result<(), String> {
         suggestions: Vec::new(),
         selected: 0,
         playing: None,
+        typing_job: None,
+        last_typing_cue: None,
         monitor: Monitor::new(),
         monitor_status: Status::Off,
         notice: String::new(),
@@ -776,6 +841,9 @@ fn run_app(background: bool) -> Result<(), String> {
     };
     if let Some(cancel) = app.warmup.take() {
         cancel.store(true, Ordering::Relaxed);
+    }
+    if let Some(cue) = app.typing_job.take() {
+        cue.cancel_and_wait();
     }
     app.monitor.shutdown();
     if let Some(Playing { job, .. }) = app.playing.take() {
@@ -926,11 +994,11 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use super::{truncate_preview, Config, Paths, EXAMPLE_CONFIG};
+    use super::{should_trigger_typing_cue, truncate_preview, Config, Paths, EXAMPLE_CONFIG};
     use std::{
         fs,
         path::PathBuf,
-        time::{SystemTime, UNIX_EPOCH},
+        time::{Duration, Instant, SystemTime, UNIX_EPOCH},
     };
 
     #[test]
@@ -940,6 +1008,27 @@ mod tests {
         let preview = truncate_preview(&long);
         assert_eq!(preview.chars().count(), 161);
         assert!(preview.ends_with('…'));
+    }
+
+    #[test]
+    fn typing_cue_respects_enabled_speaking_edits_and_interval() {
+        let t0 = Instant::now();
+        let gap = Duration::from_secs(3);
+        let cue = |on, spk, old, new, last, at| {
+            should_trigger_typing_cue(on, spk, old, new, last, at, gap)
+        };
+
+        let t2 = t0 + Duration::from_secs(2);
+        let t3 = t0 + Duration::from_secs(3);
+        assert!(!cue(false, false, "", "П", None, t0));
+        assert!(!cue(true, true, "", "П", None, t0));
+        assert!(!cue(true, false, "Привет", "Привет", None, t0));
+        assert!(!cue(true, false, "Привет", "", None, t0));
+        assert!(!cue(true, false, "", "   ", None, t0));
+        assert!(!cue(true, false, "Привет", "Приве", None, t0));
+        assert!(cue(true, false, "", "П", None, t0));
+        assert!(!cue(true, false, "П", "Пр", Some(t0), t2));
+        assert!(cue(true, false, "Пр", "При", Some(t0), t3));
     }
 
     #[test]
@@ -964,6 +1053,8 @@ mod tests {
         assert!(!config.translate);
         assert_eq!(config.cache_mb, 64);
         assert!(!config.cache_warmup);
+        assert!(!config.typing_sound);
+        assert_eq!(config.typing_interval_secs, 3);
         let _ = fs::remove_dir_all(&dir);
     }
 }
