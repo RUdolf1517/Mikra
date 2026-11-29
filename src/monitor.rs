@@ -325,7 +325,8 @@ mod tests {
     #[test]
     #[ignore = "requires isolated PipeWire with Mikra Microphone and a separate default output"]
     fn monitor_real_pipeline() {
-        let config = Config::load(&Paths::resolve().unwrap()).unwrap();
+        let paths = Paths::resolve().unwrap();
+        let config = Config::load(&paths).unwrap();
         let mut monitor = Monitor::new();
         assert_eq!(monitor.start(&config), Status::Starting);
         let timeout = Instant::now() + Duration::from_secs(6);
@@ -338,7 +339,7 @@ mod tests {
             thread::sleep(Duration::from_millis(40));
         }
         thread::sleep(Duration::from_millis(200));
-        let job = Speech::new(&config)
+        let job = Speech::new(&config, &paths)
             .submit("Testing the virtual microphone monitor.".into(), None)
             .unwrap();
         job.result

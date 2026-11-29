@@ -1,19 +1,25 @@
+mod cache;
 mod config;
 mod languages;
 mod monitor;
 mod speech;
 mod suggest;
+mod translate;
 mod updates;
 mod voices;
 
-use config::{Config, Key, Paths};
+use config::{Config, Key, Language, Paths};
 use monitor::{Monitor, Status};
 use speech::{Job, Speech};
 use std::{
     ffi::{c_char, c_int, c_void, CStr, CString},
     fs,
     process::{Command, ExitCode},
-    sync::mpsc::TryRecvError,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc::TryRecvError,
+        Arc,
+    },
     time::SystemTime,
 };
 use suggest::{Dictionary, Suggestion};
@@ -51,6 +57,9 @@ struct App {
     config: Config,
     dictionary: Dictionary,
     speech: Speech,
+    warmup: Option<Arc<AtomicBool>>,
+    translator: translate::Session,
+    translate_status: String,
     text: String,
     caret: usize,
     revision: u64,
@@ -77,6 +86,15 @@ fn config_modified(paths: &Paths) -> Option<SystemTime> {
         .ok()
 }
 
+fn truncate_preview(text: &str) -> String {
+    let mut chars = text.chars();
+    let mut out: String = chars.by_ref().take(160).collect();
+    if chars.next().is_some() {
+        out.push('…');
+    }
+    out
+}
+
 impl App {
     fn update_hint(&self) {
         let hint = CString::new(format!(
@@ -85,6 +103,15 @@ impl App {
         ))
         .unwrap();
         unsafe { ui_hint(hint.as_ptr()) };
+    }
+
+    fn restart_warmup(&mut self) {
+        if let Some(cancel) = self.warmup.take() {
+            cancel.store(true, Ordering::Relaxed);
+        }
+        if self.config.cache_warmup {
+            self.warmup = self.speech.spawn_warmup(self.config.warmup_texts());
+        }
     }
 
     fn reload_config_if_changed(&mut self) {
@@ -108,9 +135,10 @@ impl App {
             }
         };
         let hotkey_changed = next.hotkey != self.config.hotkey;
-        self.speech = Speech::new(&next);
+        self.speech = Speech::new(&next, &self.paths);
         self.dictionary = dictionary;
         self.config = next;
+        self.restart_warmup();
         self.update_hint();
         if hotkey_changed
             && unsafe { ui_hotkey(self.config.hotkey.code, self.config.hotkey.mods) } == 0
@@ -134,6 +162,9 @@ impl App {
             self.revision = self.revision.wrapping_add(1);
             self.text.clear();
             self.text.push_str(text);
+            if self.notice != "Speaking…" {
+                self.notice.clear();
+            }
         }
         self.caret = caret;
         self.selected = 0;
@@ -141,12 +172,123 @@ impl App {
     }
 
     fn refresh(&mut self) {
-        self.suggestions = self.dictionary.options(
-            &self.text,
-            self.caret,
-            self.config.suggestions,
-            self.config.language,
-        );
+        match translate::parse_command(&self.text) {
+            translate::Command::None => {
+                self.translate_status.clear();
+                self.suggestions = self.dictionary.options(
+                    &self.text,
+                    self.caret,
+                    self.config.suggestions,
+                    self.config.language,
+                );
+            }
+            translate::Command::Incomplete { typed_code } => {
+                self.suggestions = translate::prefix_completions(
+                    typed_code,
+                    self.config.suggestions,
+                    self.text.len(),
+                );
+                self.translate_status = "Target language: >ru, >en, >he, >de, >es, >fr".into();
+            }
+            translate::Command::InvalidCode { code } => {
+                self.suggestions =
+                    translate::prefix_completions("", self.config.suggestions, self.text.len());
+                self.translate_status = if code.is_empty() {
+                    "Specify a target language after > (ru, en, he, de, es, fr).".into()
+                } else {
+                    format!("Unknown target language {code:?}. Supported: ru, en, he, de, es, fr.")
+                };
+            }
+            translate::Command::Target {
+                language,
+                body,
+                body_offset,
+            } => {
+                let raw_caret = self.caret.saturating_sub(body_offset).min(body.len());
+                let body_caret = if body.is_char_boundary(raw_caret) {
+                    raw_caret
+                } else {
+                    0
+                };
+                let mut suggestions: Vec<Suggestion> = self
+                    .dictionary
+                    .options(
+                        body,
+                        body_caret,
+                        self.config.suggestions,
+                        self.config.language,
+                    )
+                    .into_iter()
+                    .map(|item| Suggestion {
+                        text: item.text,
+                        range: (item.range.start + body_offset)..(item.range.end + body_offset),
+                    })
+                    .collect();
+
+                let label = translate::language_label(language);
+                let trimmed = body.trim();
+                if trimmed.is_empty() {
+                    if !self.text.ends_with(char::is_whitespace) {
+                        let with_space = format!(">{} ", language.code());
+                        suggestions.insert(
+                            0,
+                            Suggestion {
+                                text: with_space,
+                                range: 0..self.text.len(),
+                            },
+                        );
+                        suggestions.truncate(self.config.suggestions);
+                    }
+                    self.translate_status = format!("Target: {label} — enter text to speak");
+                } else {
+                    let source = self
+                        .config
+                        .trigger_for(trimmed)
+                        .unwrap_or(trimmed)
+                        .to_owned();
+                    if translate::already_in_target(language, &source, self.config.language)
+                        || self.translator.is_known_target(language, &source)
+                    {
+                        self.translate_status = format!(
+                            "Target: {label} — \u{2068}{}\u{2069}",
+                            truncate_preview(&source)
+                        );
+                    } else if !self.config.translate {
+                        self.translate_status = format!(
+                            "Target: {label} — network translation is off (`mikra translate enable` or translate = true)"
+                        );
+                    } else {
+                        match self.translator.lookup(language, &source) {
+                            translate::Lookup::Ready(translated) => {
+                                let editable = format!(">{} {translated}", language.code());
+                                if editable != self.text {
+                                    suggestions.retain(|item| item.text != editable);
+                                    suggestions.insert(
+                                        0,
+                                        Suggestion {
+                                            text: editable,
+                                            range: 0..self.text.len(),
+                                        },
+                                    );
+                                    suggestions.truncate(self.config.suggestions);
+                                }
+                                self.translate_status = format!(
+                                    "{label} → \u{2068}{}\u{2069}  (Tab edit · Enter speak)",
+                                    truncate_preview(&translated)
+                                );
+                            }
+                            translate::Lookup::Pending => {
+                                self.translate_status = format!("Target: {label} · translating…");
+                            }
+                            translate::Lookup::Failed(error) => {
+                                self.translate_status = format!("Target: {label} — {error}");
+                            }
+                        }
+                    }
+                }
+                self.suggestions = suggestions;
+            }
+        }
         self.render();
         self.render_status();
     }
@@ -165,18 +307,13 @@ impl App {
 
     fn render_status(&self) {
         let audio = self.monitor_status.message();
-        let preview = self.config.trigger_for(&self.text).map(|text| {
-            let mut chars = text.chars();
-            let mut preview = format!(
-                "Will speak: \u{2068}{}",
-                chars.by_ref().take(160).collect::<String>()
-            );
-            if chars.next().is_some() {
-                preview.push('…');
-            }
-            preview.push('\u{2069}');
-            preview
-        });
+        let preview = if self.translate_status.is_empty() {
+            self.config
+                .trigger_for(&self.text)
+                .map(|text| format!("Will speak: \u{2068}{}\u{2069}", truncate_preview(text)))
+        } else {
+            Some(self.translate_status.clone())
+        };
         let update = if self.text.is_empty() && self.playing.is_none() {
             self.updates.notice.as_str()
         } else {
@@ -230,23 +367,13 @@ impl App {
         self.refresh();
     }
 
-    fn submit(&mut self) {
-        let text = self.text.trim();
-        if text.is_empty() {
-            return;
-        }
-        let expanded = self.config.trigger_for(text);
-        let spoken = expanded.unwrap_or(text);
+    fn start_speaking(&mut self, spoken: String, forced: Option<Language>) {
         if spoken.len() > MAX_BYTES {
-            self.notice(if expanded.is_some() {
-                "The prepared text exceeds 16 KiB of UTF-8 text."
-            } else {
-                "Text is too long. Enter up to 16 KiB of UTF-8 text."
-            });
+            self.notice("Text is too long. Enter up to 16 KiB of UTF-8 text.");
             return;
         }
         let previous = self.playing.take().map(|playing| playing.job);
-        match self.speech.submit(spoken.into(), previous) {
+        match self.speech.submit_with_language(spoken, forced, previous) {
             Ok(job) => {
                 self.playing = Some(Playing {
                     job,
@@ -259,10 +386,107 @@ impl App {
         }
     }
 
+    fn submit(&mut self) {
+        let raw = self.text.trim();
+        if raw.is_empty() {
+            return;
+        }
+        match translate::parse_command(&self.text) {
+            translate::Command::None => {
+                let expanded = self.config.trigger_for(raw);
+                let spoken = expanded.unwrap_or(raw);
+                if spoken.len() > MAX_BYTES {
+                    self.notice(if expanded.is_some() {
+                        "The prepared text exceeds 16 KiB of UTF-8 text."
+                    } else {
+                        "Text is too long. Enter up to 16 KiB of UTF-8 text."
+                    });
+                    return;
+                }
+                self.start_speaking(spoken.to_owned(), None);
+            }
+            translate::Command::Incomplete { .. } => {
+                self.notice("Specify a target language and text, for example `>en Привет!`.");
+            }
+            translate::Command::InvalidCode { code } => {
+                if code.is_empty() {
+                    self.notice("Specify a target language after > (ru, en, he, de, es, fr).");
+                } else {
+                    self.notice(&format!(
+                        "Unknown target language {code:?}. Supported: ru, en, he, de, es, fr."
+                    ));
+                }
+            }
+            translate::Command::Target { language, body, .. } => {
+                let trimmed = body.trim();
+                if trimmed.is_empty() {
+                    self.notice(&format!(
+                        "Enter text after >{} to translate or speak.",
+                        language.code()
+                    ));
+                    return;
+                }
+                let source = self
+                    .config
+                    .trigger_for(trimmed)
+                    .unwrap_or(trimmed)
+                    .to_owned();
+                if source.len() > MAX_BYTES {
+                    self.notice("Text is too long. Enter up to 16 KiB of UTF-8 text.");
+                    return;
+                }
+                if translate::already_in_target(language, &source, self.config.language)
+                    || self.translator.is_known_target(language, &source)
+                {
+                    if let Err(error) = self.speech.check_ready(language) {
+                        self.notice(&error);
+                        return;
+                    }
+                    self.start_speaking(source, Some(language));
+                    return;
+                }
+                if !self.config.translate {
+                    self.notice(
+                        "Network translation is disabled. Set translate = true in config.conf or run `mikra translate enable`.",
+                    );
+                    return;
+                }
+                if let Some(translated) =
+                    self.translator.cached(language, &source).map(str::to_owned)
+                {
+                    if let Err(error) = self.speech.check_ready(language) {
+                        self.notice(&error);
+                        return;
+                    }
+                    self.start_speaking(translated, Some(language));
+                    return;
+                }
+                match self.translator.translate_now(language, &source) {
+                    Ok(translated) => {
+                        if translated.trim().eq_ignore_ascii_case(source.trim()) {
+                            if let Err(error) = self.speech.check_ready(language) {
+                                self.notice(&error);
+                                return;
+                            }
+                            self.start_speaking(translated, Some(language));
+                        } else {
+                            self.selected = 0;
+                            self.refresh();
+                        }
+                    }
+                    Err(error) => self.notice(&error),
+                }
+            }
+        }
+    }
+
     fn poll(&mut self) {
         self.config_tick = self.config_tick.wrapping_add(1);
         if self.config_tick & 15 == 0 {
             self.reload_config_if_changed();
+        }
+        if self.translator.poll() {
+            self.refresh();
         }
         if self.updates.poll() {
             self.render_status();
@@ -316,6 +540,7 @@ extern "C" fn mikra_ready(state: *mut App) {
             state.config.hotkey
         );
     }
+    state.restart_warmup();
     state.update_hint();
     state.refresh();
     if state.config.monitor_on_start {
@@ -368,9 +593,9 @@ extern "C" fn mikra_tick(state: *mut App) {
 }
 
 const USAGE: &str = if cfg!(target_os = "linux") {
-    "Usage: mikra [check | toggle | updates [open|later|skip] | languages | voices | settings] [-i] [-h] [-V] [--check-deps]"
+    "Usage: mikra [check | toggle | updates [open|later|skip] | languages | voices | cache | translate | settings] [-i] [-h] [-V] [--check-deps]"
 } else {
-    "Usage: mikra [check | updates [open|later|skip] | languages | voices | settings] [-i] [-h] [-V] [--check-deps]"
+    "Usage: mikra [check | updates [open|later|skip] | languages | voices | cache | translate | settings] [-i] [-h] [-V] [--check-deps]"
 };
 
 fn usage() -> Result<(), String> {
@@ -406,6 +631,8 @@ fn run() -> Result<(), String> {
         }
         "languages" => languages::command(&Paths::resolve()?, &rest),
         "voices" => voices::command(&rest),
+        "cache" => cache::command(&Paths::resolve()?, &rest),
+        "translate" => translate::command(&Paths::resolve()?, EXAMPLE_CONFIG, &rest),
         "settings" if rest.is_empty() => open_settings(),
         _ => usage(),
     }
@@ -514,7 +741,7 @@ fn run_app(background: bool) -> Result<(), String> {
     let config_mtime = config_modified(&paths);
     let config = Config::load(&paths)?;
     let dictionary = Dictionary::load(&config)?;
-    let speech = Speech::new(&config);
+    let speech = Speech::new(&config, &paths);
     let updates = updates::Checker::new(paths.config.clone(), config.update_interval_hours);
     let mut app = App {
         paths,
@@ -524,6 +751,9 @@ fn run_app(background: bool) -> Result<(), String> {
         config,
         dictionary,
         speech,
+        warmup: None,
+        translator: translate::Session::new(),
+        translate_status: String::new(),
         text: String::new(),
         caret: 0,
         revision: 0,
@@ -544,6 +774,9 @@ fn run_app(background: bool) -> Result<(), String> {
             c_int::from(background),
         )
     };
+    if let Some(cancel) = app.warmup.take() {
+        cancel.store(true, Ordering::Relaxed);
+    }
     app.monitor.shutdown();
     if let Some(Playing { job, .. }) = app.playing.take() {
         job.cancel_and_wait();
@@ -565,9 +798,10 @@ fn run_check() -> Result<(), String> {
         );
     }
     let config = Config::load(&paths)?;
-    let speech = Speech::new(&config);
-    println!("Configuration: {}", paths.config.display());
-    println!("Data directory: {}", paths.data.display());
+    let speech = Speech::new(&config, &paths);
+    println!("Configuration:   {}", paths.config.display());
+    println!("Data directory:  {}", paths.data.display());
+    println!("Cache directory: {}", paths.cache.display());
     speech.check()
 }
 
@@ -581,7 +815,7 @@ fn info() -> Result<(), String> {
     println!("Platform: macOS (Apple Silicon) · Fedora x86_64 (KDE Plasma, Wayland)");
     println!("Speech:   macOS say · Piper neural TTS / RHVoice / eSpeak NG");
     println!();
-    println!("Commands: check · updates · languages · voices · settings");
+    println!("Commands: check · updates · languages · voices · cache · translate · settings");
     println!("Flags:    -i/--info · -h/--help · -V/--version · --check-deps");
     Ok(())
 }
@@ -597,6 +831,8 @@ fn help() {
     println!("  updates [open|later|skip]       Check or manage release updates");
     println!("  languages [install|remove CODE]  Manage extra language packs (de, es, fr, he)");
     println!("  voices [list|install NAME...]    List or install speech voices");
+    println!("  cache [status|clear|warm]        Inspect, clear or warm the speech cache");
+    println!("  translate [status|enable|disable] Manage >code translation consent");
     println!("  settings                         Open the configuration file in your editor");
     println!();
     println!("Flags:");
@@ -685,5 +921,49 @@ fn main() -> ExitCode {
             eprintln!("Mikra: {error}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{truncate_preview, Config, Paths, EXAMPLE_CONFIG};
+    use std::{
+        fs,
+        path::PathBuf,
+        time::{SystemTime, UNIX_EPOCH},
+    };
+
+    #[test]
+    fn truncates_long_previews_cleanly() {
+        assert_eq!(truncate_preview("Привет!"), "Привет!");
+        let long = "а".repeat(165);
+        let preview = truncate_preview(&long);
+        assert_eq!(preview.chars().count(), 161);
+        assert!(preview.ends_with('…'));
+    }
+
+    #[test]
+    fn bundled_example_config_parses_with_new_defaults() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "mikra-main-cfg-test-{}-{nanos}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let config_path = dir.join("config.conf");
+        fs::write(&config_path, EXAMPLE_CONFIG).unwrap();
+        let paths = Paths {
+            config: config_path,
+            data: PathBuf::from("data"),
+            cache: dir.join("cache"),
+        };
+        let config = Config::load(&paths).unwrap();
+        assert!(!config.translate);
+        assert_eq!(config.cache_mb, 64);
+        assert!(!config.cache_warmup);
+        let _ = fs::remove_dir_all(&dir);
     }
 }
