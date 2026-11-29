@@ -13,7 +13,7 @@ use std::{
 
 static STAGING_ID: AtomicU64 = AtomicU64::new(1);
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", test))]
 pub const MAX_ENTRY_BYTES: usize = 4 * 1024 * 1024;
 
 #[derive(Clone)]

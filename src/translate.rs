@@ -653,10 +653,7 @@ pub fn command(paths: &Paths, default_config: &str, args: &[String]) -> Result<(
         }
         Some("enable") if args.len() == 1 => {
             set_translate_option(&paths.config, default_config, true)?;
-            println!(
-                "Enabled network translation in {}.",
-                paths.config.display()
-            );
+            println!("Enabled network translation in {}.", paths.config.display());
             println!(
                 "Typed >code phrases (such as `>en Привет!`) will be sent over HTTPS for translation."
             );
