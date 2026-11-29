@@ -2,9 +2,10 @@ use crate::{
     config::{Config, Paths},
     speech::Speech,
 };
+#[cfg(any(target_os = "linux", test))]
+use std::io::Write;
 use std::{
     fs,
-    io::Write,
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
     time::SystemTime,
@@ -12,6 +13,7 @@ use std::{
 
 static STAGING_ID: AtomicU64 = AtomicU64::new(1);
 
+#[cfg(target_os = "linux")]
 pub const MAX_ENTRY_BYTES: usize = 4 * 1024 * 1024;
 
 #[derive(Clone)]
@@ -403,11 +405,26 @@ mod tests {
             base,
             key_hex("piper:dmitri", "ru", "175", false, "  Добрый   день! ")
         );
-        assert_ne!(base, key_hex("piper:denis", "ru", "175", false, "Добрый день!"));
-        assert_ne!(base, key_hex("piper:dmitri", "en", "175", false, "Добрый день!"));
-        assert_ne!(base, key_hex("piper:dmitri", "ru", "200", false, "Добрый день!"));
-        assert_ne!(base, key_hex("piper:dmitri", "ru", "175", true, "Добрый день!"));
-        assert_ne!(base, key_hex("piper:dmitri", "ru", "175", false, "Добрый вечер!"));
+        assert_ne!(
+            base,
+            key_hex("piper:denis", "ru", "175", false, "Добрый день!")
+        );
+        assert_ne!(
+            base,
+            key_hex("piper:dmitri", "en", "175", false, "Добрый день!")
+        );
+        assert_ne!(
+            base,
+            key_hex("piper:dmitri", "ru", "200", false, "Добрый день!")
+        );
+        assert_ne!(
+            base,
+            key_hex("piper:dmitri", "ru", "175", true, "Добрый день!")
+        );
+        assert_ne!(
+            base,
+            key_hex("piper:dmitri", "ru", "175", false, "Добрый вечер!")
+        );
     }
 
     #[test]

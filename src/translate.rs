@@ -89,10 +89,7 @@ pub fn parse_command(input: &str) -> Command<'_> {
     }
 
     if !has_space
-        && (lower.is_empty()
-            || TARGETS
-                .iter()
-                .any(|&(code, _, _)| code.starts_with(&lower)))
+        && (lower.is_empty() || TARGETS.iter().any(|&(code, _, _)| code.starts_with(&lower)))
     {
         return Command::Incomplete {
             typed_code: raw_code,

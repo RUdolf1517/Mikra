@@ -198,6 +198,7 @@ impl Speech {
         Ok(())
     }
 
+    #[cfg(test)]
     pub fn submit(&self, text: String, previous: Option<Job>) -> Result<Job, String> {
         self.submit_with_language(text, None, previous)
     }
@@ -896,7 +897,10 @@ impl Speech {
             return Err("Speech cancelled".into());
         }
         let cache_dest = self.cache_entry(&engine, language, text);
-        if let Some(hit) = cache_dest.as_deref().and_then(|path| self.cache.lookup(path)) {
+        if let Some(hit) = cache_dest
+            .as_deref()
+            .and_then(|path| self.cache.lookup(path))
+        {
             if let Ok(mut file) = fs::File::open(&hit) {
                 match wav_rate(&mut file, "Cached speech") {
                     Ok(Some(sample_rate)) => {
@@ -911,9 +915,14 @@ impl Speech {
 
         let record = cache_dest.is_some();
         match engine {
-            LinuxEngine::Piper { binary, model } => {
-                self.play_piper(&binary, &model, &device, text, cache_dest.as_deref(), cancel)
-            }
+            LinuxEngine::Piper { binary, model } => self.play_piper(
+                &binary,
+                &model,
+                &device,
+                text,
+                cache_dest.as_deref(),
+                cancel,
+            ),
             LinuxEngine::Rhvoice {
                 binary,
                 profile,
