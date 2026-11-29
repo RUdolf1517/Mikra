@@ -391,7 +391,6 @@ pub fn typing_command(paths: &Paths, default_config: &str, args: &[String]) -> R
 }
 
 impl Speech {
-
     pub fn warm_blocking(&self, texts: &[String]) -> Result<usize, String> {
         let cancel = AtomicBool::new(false);
         let mut warmed = 0usize;
@@ -1619,14 +1618,15 @@ mod tests {
         let paths = Paths::resolve().unwrap();
         let config = Config::load(&paths).unwrap();
         let speech = Speech::new(&config, &paths);
-        for _ in 0..2 {
+        thread::sleep(Duration::from_millis(300));
+        for _ in 0..3 {
             let cue = speech.submit_typing_cue().unwrap();
             cue.result
                 .recv_timeout(Duration::from_secs(5))
                 .unwrap()
                 .unwrap();
         }
-        thread::sleep(Duration::from_millis(200));
+        thread::sleep(Duration::from_millis(300));
     }
 
     #[test]

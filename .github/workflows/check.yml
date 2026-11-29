@@ -20,20 +20,10 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends libgtk-4-dev libgtk4-layer-shell-dev \
             espeak-ng pipewire-bin pipewire-pulse pulseaudio-utils wireplumber dbus-daemon
-      - name: Check fmt, clippy, test, build
-        run: |
-          if ! cargo fmt --check >/dev/null 2>&1; then
-            cargo fmt
-            b64=$(git diff | base64 | tr -d '\n')
-            echo "::warning title=RUSTFMT_DIFF::${b64:0:3500}"
-          fi
-          if ! out=$(cargo clippy --locked --all-targets -- -D warnings 2>&1); then
-            b64=$(printf '%s' "$out" | tail -c 2500 | base64 | tr -d '\n')
-            echo "::error title=CLIPPY_ERR::$b64"
-            exit 1
-          fi
-          cargo test --locked
-          cargo build --locked --release
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+      - run: cargo build --locked --release
       - name: Measure release binary
         run: |
           bytes=$(wc -c < target/release/mikra)
