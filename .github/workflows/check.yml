@@ -51,7 +51,7 @@ jobs:
             }
           ]
           PW
-          cat > "$RUNNER_TEMP/pw.sh" <<'SESSION'
+          dbus-run-session -- bash -e <<'SESSION'
           pipewire &
           core=$!
           wireplumber &
@@ -102,10 +102,3 @@ jobs:
           test "$(pactl get-default-sink)" = mikra_monitor_test
           capture_audio mikra_monitor_test.monitor monitor::tests::monitor_real_pipeline "$RUNNER_TEMP/mikra-monitor.wav"
           SESSION
-          if ! dbus-run-session -- bash -eux "$RUNNER_TEMP/pw.sh" >"$RUNNER_TEMP/pw.log" 2>&1; then
-            b64=$(tail -c 3500 "$RUNNER_TEMP/pw.log" | base64 | tr -d '\n')
-            echo "::error title=PW_ERR::$b64"
-            cat "$RUNNER_TEMP/pw.log"
-            exit 1
-          fi
-          cat "$RUNNER_TEMP/pw.log"
