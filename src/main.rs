@@ -1025,8 +1025,14 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use super::{should_trigger_typing_cue, truncate_preview, Config, Paths, EXAMPLE_CONFIG};
+    use super::{
+        mikra_change, mikra_key, mikra_ready, mikra_tick, should_trigger_typing_cue, translate,
+        truncate_preview, updates, App, Config, Dictionary, Monitor, Paths, Speech, Status,
+        EXAMPLE_CONFIG,
+    };
     use std::{
+        cell::RefCell,
+        ffi::{c_void, CString},
         fs,
         path::PathBuf,
         time::{Duration, Instant, SystemTime, UNIX_EPOCH},
