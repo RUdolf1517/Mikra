@@ -8,15 +8,25 @@ enum { MonitorOff, MonitorStarting, MonitorOn, MonitorFailed };
 @public
     AudioQueueRef input;
     AudioQueueRef output;
+    dispatch_queue_t callbacks;
     AudioDeviceID playback;
     NSMutableData *ring;
     size_t readOffset;
     size_t queued;
+    int stopped;
 }
 @end
 
 @implementation MikraAudioMonitor
 - (void)stop {
+    __atomic_store_n(&stopped, 1, __ATOMIC_SEQ_CST);
+    if (input) AudioQueueStop(input, true);
+    if (output) AudioQueueStop(output, true);
+    if (callbacks) {
+        // Let any callback already running on the serial queue finish before disposal.
+        dispatch_sync(callbacks, ^{});
+        callbacks = nil;
+    }
     if (input) {
         AudioQueueDispose(input, true);
         input = NULL;
