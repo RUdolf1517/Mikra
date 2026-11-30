@@ -21,8 +21,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends libgtk-4-dev libgtk4-layer-shell-dev \
             espeak-ng pipewire-bin pipewire-pulse pulseaudio-utils wireplumber dbus-daemon
       - run: cargo fmt --check
-      - run: |
-          cargo clippy --locked --all-targets -- -D warnings > clippy.log 2>&1 || { grep -E "error|warning: |-->|^\s+\||cargo:warning" clippy.log | head -40 | tr '\n' '~' | cut -c1-3500 | sed 's/^/::error::/'; echo; exit 1; }
+      - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
       - run: cargo build --locked --release
       - name: Measure release binary
