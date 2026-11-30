@@ -12,6 +12,7 @@ use config::{Config, Key, Language, Paths};
 use monitor::{Monitor, Status};
 use speech::{Job, Speech};
 use std::{
+    cell::RefCell,
     ffi::{c_char, c_int, c_void, CStr, CString},
     fs,
     process::{Command, ExitCode},
@@ -598,66 +599,82 @@ impl App {
     }
 }
 
-#[no_mangle]
-extern "C" fn mikra_ready(state: *mut App) {
-    let state = unsafe { &mut *state };
-    #[cfg(target_os = "linux")]
-    if unsafe { ui_hotkey(state.config.hotkey.code, state.config.hotkey.mods) } == 0 {
-        state.notice = format!(
-            "Shortcut {} is already in use; change hotkey in config.conf.",
-            state.config.hotkey
-        );
+fn with_app<R>(state: *const c_void, f: impl FnOnce(&mut App) -> R) -> Option<R> {
+    if state.is_null() {
+        return None;
     }
-    state.restart_warmup();
-    state.update_hint();
-    state.refresh();
-    if state.config.monitor_on_start {
-        state.toggle_monitor();
-    }
+    let cell = unsafe { &*state.cast::<RefCell<App>>() };
+    let mut guard = cell.try_borrow_mut().ok()?;
+    Some(f(&mut guard))
 }
 
 #[no_mangle]
-extern "C" fn mikra_change(state: *mut App, text: *const c_char, caret: usize) {
-    let state = unsafe { &mut *state };
-    let text = unsafe { CStr::from_ptr(text) };
-    if let Ok(text) = text.to_str() {
-        state.update(text, caret);
-    }
-}
-
-#[no_mangle]
-extern "C" fn mikra_key(state: *mut App, code: u32, mods: u32) -> c_int {
-    let state = unsafe { &mut *state };
-    let key = Key { code, mods };
-    let Some(action) = state.config.keys.iter().position(|&binding| binding == key) else {
-        return 0;
-    };
-    match action {
-        0 | 1 => {
-            let count = state.suggestions.len();
-            if count != 0 {
-                let step = if action == 0 { count - 1 } else { 1 };
-                state.selected = (state.selected + step) % count;
-                state.render();
-            }
+extern "C" fn mikra_ready(state: *const c_void) {
+    with_app(state, |state| {
+        #[cfg(target_os = "linux")]
+        if unsafe { ui_hotkey(state.config.hotkey.code, state.config.hotkey.mods) } == 0 {
+            state.notice = format!(
+                "Shortcut {} is already in use; change hotkey in config.conf.",
+                state.config.hotkey
+            );
         }
-        2 => state.accept(),
-        3 => state.submit(),
-        4 => unsafe { ui_hide() },
-        5 => unsafe { ui_quit() },
-        6 => state.toggle_monitor(),
-        7 => match open_settings() {
-            Ok(()) => unsafe { ui_hide() },
-            Err(error) => state.notice(&error),
-        },
-        _ => unreachable!(),
-    }
-    1
+        state.restart_warmup();
+        state.update_hint();
+        state.refresh();
+        if state.config.monitor_on_start {
+            state.toggle_monitor();
+        }
+    });
 }
 
 #[no_mangle]
-extern "C" fn mikra_tick(state: *mut App) {
-    unsafe { &mut *state }.poll();
+extern "C" fn mikra_change(state: *const c_void, text: *const c_char, caret: usize) {
+    if text.is_null() {
+        return;
+    }
+    with_app(state, |state| {
+        let text = unsafe { CStr::from_ptr(text) };
+        if let Ok(text) = text.to_str() {
+            state.update(text, caret);
+        }
+    });
+}
+
+#[no_mangle]
+extern "C" fn mikra_key(state: *const c_void, code: u32, mods: u32) -> c_int {
+    with_app(state, |state| {
+        let key = Key { code, mods };
+        let Some(action) = state.config.keys.iter().position(|&binding| binding == key) else {
+            return 0;
+        };
+        match action {
+            0 | 1 => {
+                let count = state.suggestions.len();
+                if count != 0 {
+                    let step = if action == 0 { count - 1 } else { 1 };
+                    state.selected = (state.selected + step) % count;
+                    state.render();
+                }
+            }
+            2 => state.accept(),
+            3 => state.submit(),
+            4 => unsafe { ui_hide() },
+            5 => unsafe { ui_quit() },
+            6 => state.toggle_monitor(),
+            7 => match open_settings() {
+                Ok(()) => unsafe { ui_hide() },
+                Err(error) => state.notice(&error),
+            },
+            _ => unreachable!(),
+        }
+        1
+    })
+    .unwrap_or(0)
+}
+
+#[no_mangle]
+extern "C" fn mikra_tick(state: *const c_void) {
+    with_app(state, App::poll);
 }
 
 const USAGE: &str = if cfg!(target_os = "linux") {
@@ -812,7 +829,11 @@ fn run_app(background: bool) -> Result<(), String> {
     let dictionary = Dictionary::load(&config)?;
     let speech = Speech::new(&config, &paths);
     let updates = updates::Checker::new(paths.config.clone(), config.update_interval_hours);
-    let mut app = App {
+    let width = config.width;
+    let rows = config.suggestions as u32;
+    let hotkey_code = config.hotkey.code;
+    let hotkey_mods = config.hotkey.mods;
+    let app = RefCell::new(App {
         paths,
         config_mtime,
         config_tick: 0,
@@ -834,17 +855,18 @@ fn run_app(background: bool) -> Result<(), String> {
         monitor: Monitor::new(),
         monitor_status: Status::Off,
         notice: String::new(),
-    };
+    });
     let code = unsafe {
         ui_run(
-            std::ptr::from_mut(&mut app).cast(),
-            app.config.width,
-            app.config.suggestions as u32,
-            app.config.hotkey.code,
-            app.config.hotkey.mods,
+            std::ptr::from_ref(&app).cast_mut().cast(),
+            width,
+            rows,
+            hotkey_code,
+            hotkey_mods,
             c_int::from(background),
         )
     };
+    let mut app = app.into_inner();
     if let Some(cancel) = app.warmup.take() {
         cancel.store(true, Ordering::Relaxed);
     }
@@ -1064,6 +1086,64 @@ mod tests {
         assert!(!config.cache_warmup);
         assert!(!config.typing_sound);
         assert_eq!(config.typing_interval_secs, 3);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ffi_callbacks_ignore_null_and_reentrant_borrows() {
+        mikra_ready(std::ptr::null_mut());
+        mikra_change(std::ptr::null_mut(), std::ptr::null(), 0);
+        assert_eq!(mikra_key(std::ptr::null_mut(), 0xff1b, 0), 0);
+        mikra_tick(std::ptr::null_mut());
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("mikra-ffi-{}-{nanos}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let config_path = dir.join("config.conf");
+        fs::write(&config_path, EXAMPLE_CONFIG).unwrap();
+        let paths = Paths {
+            config: config_path.clone(),
+            data: PathBuf::from("data"),
+            cache: dir.join("cache"),
+        };
+        let config = Config::load(&paths).unwrap();
+        let dictionary = Dictionary::load(&config).unwrap();
+        let speech = Speech::new(&config, &paths);
+        let updates = updates::Checker::new(config_path, 0);
+        let app = RefCell::new(App {
+            paths,
+            config_mtime: None,
+            config_tick: 0,
+            updates,
+            config,
+            dictionary,
+            speech,
+            warmup: None,
+            translator: translate::Session::new(),
+            translate_status: String::new(),
+            text: String::new(),
+            caret: 0,
+            revision: 0,
+            suggestions: Vec::new(),
+            selected: 0,
+            playing: None,
+            typing_job: None,
+            last_typing_cue: None,
+            monitor: Monitor::new(),
+            monitor_status: Status::Off,
+            notice: String::new(),
+        });
+        let raw: *mut c_void = std::ptr::from_ref(&app).cast_mut().cast();
+        let active = app.borrow_mut();
+        let sample = CString::new("привет").unwrap();
+        mikra_change(raw, sample.as_ptr(), sample.as_bytes().len());
+        assert_eq!(mikra_key(raw, 0xff1b, 0), 0);
+        mikra_tick(raw);
+        drop(active);
+        assert!(app.borrow().text.is_empty());
         let _ = fs::remove_dir_all(&dir);
     }
 }

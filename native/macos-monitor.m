@@ -174,8 +174,9 @@ static void start_audio(NSString *name) {
     MikraAudioMonitor *monitor = [MikraAudioMonitor new];
     monitor->ring = [NSMutableData dataWithLength:packet * 3];
     monitor->playback = destination;
-    active = monitor;
     dispatch_queue_t callbacks = dispatch_queue_create("org.mikra.monitor", DISPATCH_QUEUE_SERIAL);
+    monitor->callbacks = callbacks;
+    active = monitor;
     __weak MikraAudioMonitor *weakMonitor = monitor;
     OSStatus result = AudioQueueNewInputWithDispatchQueue(&monitor->input, &format, 0, callbacks,
         ^(AudioQueueRef queue, AudioQueueBufferRef buffer, const AudioTimeStamp *time,
@@ -184,7 +185,7 @@ static void start_audio(NSString *name) {
             (void)count;
             (void)packets;
             MikraAudioMonitor *current = weakMonitor;
-            if (!current) return;
+            if (!current || __atomic_load_n(&current->stopped, __ATOMIC_SEQ_CST)) return;
             capture(current, buffer->mAudioData, buffer->mAudioDataByteSize);
             AudioQueueEnqueueBuffer(queue, buffer, 0, NULL);
         });
@@ -192,7 +193,7 @@ static void start_audio(NSString *name) {
     if (!result) result = AudioQueueNewOutputWithDispatchQueue(&monitor->output, &format, 0, callbacks,
         ^(AudioQueueRef queue, AudioQueueBufferRef buffer) {
             MikraAudioMonitor *current = weakMonitor;
-            if (!current) return;
+            if (!current || __atomic_load_n(&current->stopped, __ATOMIC_SEQ_CST)) return;
             play(current, buffer);
             AudioQueueEnqueueBuffer(queue, buffer, 0, NULL);
         });

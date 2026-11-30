@@ -1626,6 +1626,11 @@ mod tests {
                 .unwrap()
                 .unwrap();
         }
+        for _ in 0..5 {
+            let cue = speech.submit_typing_cue().unwrap();
+            thread::sleep(Duration::from_millis(10));
+            cue.cancel_and_wait();
+        }
         thread::sleep(Duration::from_millis(300));
     }
 
