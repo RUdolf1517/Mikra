@@ -37,8 +37,12 @@ static const char *const kde_action_id[] = {
 static void sync_editor(void) {
     if (updating || !window || !gtk_widget_get_visible(GTK_WIDGET(window))) return;
     const char *text = gtk_editable_get_text(GTK_EDITABLE(field));
+    if (!text) return;
     int cursor = gtk_editable_get_position(GTK_EDITABLE(field));
-    mikra_change(app_state, text, g_utf8_offset_to_pointer(text, cursor) - text);
+    glong chars = g_utf8_strlen(text, -1);
+    if (cursor < 0) cursor = 0;
+    if (cursor > chars) cursor = (int)chars;
+    mikra_change(app_state, text, (size_t)(g_utf8_offset_to_pointer(text, cursor) - text));
 }
 
 static void field_changed(GtkEditable *editable, gpointer data) {
@@ -171,10 +175,14 @@ static void kde_pressed_signal(GDBusConnection *connection, const gchar *sender,
     (void)interface_name;
     (void)signal_name;
     (void)data;
+    if (!parameters || g_variant_n_children(parameters) < 1) return;
+    GVariant *child = g_variant_get_child_value(parameters, 0);
+    const char *action = g_variant_is_of_type(child, G_VARIANT_TYPE_STRING)
+        ? g_variant_get_string(child, NULL) : NULL;
     kde_v2_events = TRUE;
-    const char *action = NULL;
-    g_variant_get_child(parameters, 0, "&s", &action);
-    if (action && strcmp(action, "toggle") == 0) toggle_panel();
+    gboolean toggle = action && strcmp(action, "toggle") == 0;
+    g_variant_unref(child);
+    if (toggle) toggle_panel();
 }
 
 static void kde_legacy_signal(GDBusConnection *connection, const gchar *sender,
@@ -186,10 +194,13 @@ static void kde_legacy_signal(GDBusConnection *connection, const gchar *sender,
     (void)interface_name;
     (void)signal_name;
     (void)data;
-    if (kde_v2_events) return;
-    const char *action = NULL;
-    g_variant_get_child(parameters, 1, "&s", &action);
-    if (action && strcmp(action, "toggle") == 0) toggle_panel();
+    if (kde_v2_events || !parameters || g_variant_n_children(parameters) < 2) return;
+    GVariant *child = g_variant_get_child_value(parameters, 1);
+    const char *action = g_variant_is_of_type(child, G_VARIANT_TYPE_STRING)
+        ? g_variant_get_string(child, NULL) : NULL;
+    gboolean toggle = action && strcmp(action, "toggle") == 0;
+    g_variant_unref(child);
+    if (toggle) toggle_panel();
 }
 
 static int register_kde_shortcut(unsigned key, unsigned modifiers) {
@@ -291,6 +302,7 @@ static void portal_session_response(GDBusConnection *connection, const gchar *se
     }
     guint32 code = 1;
     GVariant *results = NULL;
+    if (!parameters || !g_variant_is_of_type(parameters, G_VARIANT_TYPE("(ua{sv})"))) return;
     g_variant_get(parameters, "(u@a{sv})", &code, &results);
     if (code == 0 && results) {
         const char *handle = NULL;
@@ -313,9 +325,13 @@ static void portal_activated_signal(GDBusConnection *connection, const gchar *se
     (void)interface_name;
     (void)signal_name;
     (void)data;
-    const char *id = NULL;
-    g_variant_get_child(parameters, 1, "&s", &id);
-    if (id && portal_shortcut_id && strcmp(id, portal_shortcut_id) == 0) toggle_panel();
+    if (!parameters || g_variant_n_children(parameters) < 2) return;
+    GVariant *child = g_variant_get_child_value(parameters, 1);
+    const char *id = g_variant_is_of_type(child, G_VARIANT_TYPE_STRING)
+        ? g_variant_get_string(child, NULL) : NULL;
+    gboolean toggle = id && portal_shortcut_id && strcmp(id, portal_shortcut_id) == 0;
+    g_variant_unref(child);
+    if (toggle) toggle_panel();
 }
 
 static int register_portal_shortcut(unsigned key, unsigned modifiers) {

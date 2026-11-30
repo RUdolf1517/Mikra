@@ -46,7 +46,8 @@ static void sync_editor(void) {
     if (updating || !panel.isVisible) return;
     NSTextView *editor = (NSTextView *)field.currentEditor;
     if (!editor || editor.hasMarkedText) return;
-    NSString *value = editor.string;
+    NSString *value = [editor.string copy];
+    if (!value) return;
     NSRange range = editor.selectedRange;
     NSUInteger offset = range.location == NSNotFound ? value.length : MIN(range.location, value.length);
     const char *utf8 = value.UTF8String;
@@ -56,11 +57,14 @@ static void sync_editor(void) {
 }
 
 static void fit_panel(void) {
+    BOOL prev = updating;
+    updating = YES;
     CGFloat height = ceil(stack.fittingSize.height) + 32;
     NSRect frame = panel.frame;
     frame.origin.y += (frame.size.height - height) / 2;
     frame.size.height = height;
     [panel setFrame:frame display:panel.isVisible];
+    updating = prev;
 }
 
 void ui_rows(const char *const *items, size_t count, size_t selected) {
@@ -68,9 +72,10 @@ void ui_rows(const char *const *items, size_t count, size_t selected) {
         NSTextField *label = labels[i];
         label.hidden = i >= count;
         if (i < count) {
+            NSString *item = items[i] ? ([NSString stringWithUTF8String:items[i]] ?: @"") : @"";
             label.stringValue = [NSString stringWithFormat:@"\u2066%@  \u2068%@\u2069\u2069",
                                   i == selected ? @"›" : @" ",
-                                  [NSString stringWithUTF8String:items[i]]];
+                                  item];
             label.textColor = i == selected ? NSColor.controlAccentColor : NSColor.labelColor;
         }
     }
@@ -78,25 +83,30 @@ void ui_rows(const char *const *items, size_t count, size_t selected) {
 }
 
 void ui_status(const char *text) {
-    status_label.stringValue = [NSString stringWithUTF8String:text];
-    status_label.hidden = !*text;
+    NSString *value = text ? ([NSString stringWithUTF8String:text] ?: @"") : @"";
+    status_label.stringValue = value;
+    status_label.hidden = value.length == 0;
     fit_panel();
 }
 
 void ui_hint(const char *text) {
-    hint_label.stringValue = [NSString stringWithUTF8String:text];
+    hint_label.stringValue = text ? ([NSString stringWithUTF8String:text] ?: @"") : @"";
     fit_panel();
 }
 
 void ui_set_text(const char *text, size_t caret) {
     updating = YES;
-    NSString *value = [NSString stringWithUTF8String:text];
-    NSString *prefix = [[NSString alloc] initWithBytes:text length:caret encoding:NSUTF8StringEncoding];
-    field.stringValue = value;
+    NSString *value = text ? ([NSString stringWithUTF8String:text] ?: @"") : @"";
+    NSString *prefix = text
+        ? ([[NSString alloc] initWithBytes:text length:caret encoding:NSUTF8StringEncoding] ?: @"")
+        : @"";
     NSTextView *editor = (NSTextView *)field.currentEditor;
     if (editor) {
         editor.string = value;
-        editor.selectedRange = NSMakeRange(prefix.length, 0);
+        NSUInteger loc = MIN(prefix.length, editor.string.length);
+        editor.selectedRange = NSMakeRange(loc, 0);
+    } else {
+        field.stringValue = value;
     }
     updating = NO;
 }
@@ -208,24 +218,24 @@ int ui_run(void *state, unsigned width, unsigned rows, unsigned hotkey, unsigned
         panel.becomesKeyOnlyIfNeeded = NO;
         panel.collectionBehavior = NSWindowCollectionBehaviorMoveToActiveSpace
             | NSWindowCollectionBehaviorFullScreenAuxiliary;
-        NSVisualEffectView *background = [[NSVisualEffectView alloc] initWithFrame:panel.contentView.bounds];
-        background.material = NSVisualEffectMaterialHUDWindow;
-        background.blendingMode = NSVisualEffectBlendingModeBehindWindow;
-        background.wantsLayer = YES;
-        background.layer.cornerRadius = 16;
-        background.layer.masksToBounds = YES;
-        panel.contentView = background;
+        NSVisualEffectView *effect = [[NSVisualEffectView alloc] initWithFrame:panel.contentView.bounds];
+        effect.material = NSVisualEffectMaterialHUDWindow;
+        effect.blendingMode = NSVisualEffectBlendingModeBehindWindow;
+        effect.wantsLayer = YES;
+        effect.layer.cornerRadius = 16;
+        effect.layer.masksToBounds = YES;
+        panel.contentView = effect;
 
         stack = [NSStackView new];
         stack.orientation = NSUserInterfaceLayoutOrientationVertical;
         stack.alignment = NSLayoutAttributeLeading;
         stack.spacing = 6;
         stack.translatesAutoresizingMaskIntoConstraints = NO;
-        [background addSubview:stack];
+        [effect addSubview:stack];
         [NSLayoutConstraint activateConstraints:@[
-            [stack.leadingAnchor constraintEqualToAnchor:background.leadingAnchor constant:16],
-            [stack.trailingAnchor constraintEqualToAnchor:background.trailingAnchor constant:-16],
-            [stack.topAnchor constraintEqualToAnchor:background.topAnchor constant:16],
+            [stack.leadingAnchor constraintEqualToAnchor:effect.leadingAnchor constant:16],
+            [stack.trailingAnchor constraintEqualToAnchor:effect.trailingAnchor constant:-16],
+            [stack.topAnchor constraintEqualToAnchor:effect.topAnchor constant:16],
         ]];
         field = [NSTextField textFieldWithString:@""];
         field.placeholderString = @"Type text to speak";
@@ -273,19 +283,15 @@ int ui_run(void *state, unsigned width, unsigned rows, unsigned hotkey, unsigned
         }];
         id change = [NSNotificationCenter.defaultCenter addObserverForName:NSControlTextDidChangeNotification
             object:field queue:nil usingBlock:^(__unused NSNotification *notification) { sync_editor(); }];
-        id selection = [NSNotificationCenter.defaultCenter addObserverForName:NSTextViewDidChangeSelectionNotification
-            object:nil queue:nil usingBlock:^(NSNotification *notification) {
-                if (panel.isVisible && notification.object == field.currentEditor) sync_editor();
-            }];
         NSTimer *timer = [NSTimer scheduledTimerWithTimeInterval:0.06 repeats:YES block:^(__unused NSTimer *active) {
             if (!done) {
+                if (panel.isVisible) sync_editor();
                 mikra_tick(app_state);
             }
         }];
         mikra_ready(app_state);
         [NSApp run];
         [timer invalidate];
-        [NSNotificationCenter.defaultCenter removeObserver:selection];
         [NSNotificationCenter.defaultCenter removeObserver:change];
         [NSEvent removeMonitor:monitor];
         UnregisterEventHotKey(live_hotkey);
