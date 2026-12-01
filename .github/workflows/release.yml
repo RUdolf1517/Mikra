@@ -63,13 +63,49 @@ jobs:
       - uses: actions/checkout@v6
         with:
           ref: ${{ inputs.tag || github.ref }}
-      - name: Build in Fedora 44 x86_64
+      - name: Build in a Fedora 44 x86_64 VM
         env:
           TAG: ${{ inputs.tag || github.ref_name }}
         run: |
+          set -euo pipefail
           VERSION="${TAG#v}"
-          docker run --rm -i -e VERSION="$VERSION" -v "$PWD:/work" -w /work registry.fedoraproject.org/fedora:44 bash -eux << 'CONTAINER'
-          dnf install -y --setopt=install_weak_deps=False gcc gcc-c++ pkgconf-pkg-config gtk4-devel gtk4-layer-shell-devel rust cargo curl tar python3
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends acl cloud-image-utils qemu-system-x86
+          sudo setfacl -m "u:$(id -un):rw" /dev/kvm
+          vm=$(mktemp -d)
+          cleanup() {
+            if [[ -s "$vm/pid" ]]; then kill "$(cat "$vm/pid")" 2>/dev/null || true; fi
+          }
+          trap cleanup EXIT
+          image=Fedora-Cloud-Base-Generic-44-1.7.x86_64.qcow2
+          curl -fsSL --retry 3 "https://dl.fedoraproject.org/pub/fedora/linux/releases/44/Cloud/x86_64/images/$image" -o "$vm/fedora.qcow2"
+          echo "28680fe5b371a5a82ebf43a31926e086a168e59949d03969c5093e7071f90b7f  $vm/fedora.qcow2" | sha256sum -c
+          ssh-keygen -q -t ed25519 -N '' -f "$vm/key"
+          printf '#cloud-config\nssh_authorized_keys:\n  - %s\n' "$(cat "$vm/key.pub")" > "$vm/user-data"
+          printf 'instance-id: mikra-release\n' > "$vm/meta-data"
+          cloud-localds "$vm/seed.img" "$vm/user-data" "$vm/meta-data"
+          qemu-system-x86_64 -accel kvm -cpu host -smp 4 -m 8192 \
+            -display none -monitor none -serial "file:$vm/serial.log" \
+            -drive "file=$vm/fedora.qcow2,if=virtio,format=qcow2" \
+            -drive "file=$vm/seed.img,if=virtio,format=raw,readonly=on" \
+            -nic user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:2222-:22 -pidfile "$vm/pid" -daemonize
+          opts=(-o BatchMode=yes -o ConnectTimeout=2 -o StrictHostKeyChecking=accept-new -o "UserKnownHostsFile=$vm/known_hosts" -i "$vm/key")
+          remote=(ssh "${opts[@]}" -p 2222 fedora@127.0.0.1)
+          for attempt in {1..50}; do
+            if "${remote[@]}" true 2>/dev/null; then break; fi
+            sleep 2
+          done
+          "${remote[@]}" 'sudo install -d -o fedora -g fedora /work' || { tail -30 "$vm/serial.log"; exit 1; }
+          for host in dl.fedoraproject.org index.crates.io static.crates.io github.com codeload.github.com; do
+            getent ahostsv4 "$host" | awk -v host="$host" 'NR == 1 {print $1, host}'
+          done | "${remote[@]}" 'sudo tee -a /etc/hosts >/dev/null'
+          git archive HEAD | "${remote[@]}" 'tar -x -C /work'
+          "${remote[@]}" "cd /work && bash -eux -s -- '$VERSION'" << 'FEDORA'
+          VERSION=$1
+          sudo dnf install -y --setopt=zchunk=False --setopt=install_weak_deps=False --setopt=max_parallel_downloads=12 \
+            --repo=fedora --setopt=fedora.metalink= --setopt=fedora.baseurl=https://dl.fedoraproject.org/pub/fedora/linux/releases/44/Everything/x86_64/os/ \
+            gcc gcc-c++ pkgconf-pkg-config gtk4-devel gtk4-layer-shell-devel rust cargo curl tar python3
           cargo build --locked --release
           test "$(target/release/mikra --version)" = "mikra ${VERSION}"
 
@@ -151,8 +187,10 @@ jobs:
           with open(os.path.join(out_dir, "SOURCE.txt"), "w", encoding="utf-8") as f:
               f.write("RHVoice 1.18.5 standalone CLI (GPL-2.0+ / LGPL-2.1+)\nSource: https://github.com/RHVoice/RHVoice/releases/tag/1.18.5\n")
           PY
-          chmod -R a+rX target
-          CONTAINER
+          FEDORA
+          mkdir -p target/release
+          scp "${opts[@]}" -P 2222 fedora@127.0.0.1:/work/target/release/mikra target/release/
+          scp "${opts[@]}" -P 2222 -r fedora@127.0.0.1:/work/target/rhvoice target/
       - name: Stage and upload
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
