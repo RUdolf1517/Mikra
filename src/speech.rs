@@ -97,11 +97,9 @@ fn append_cue_note(
 fn typing_cue_samples() -> &'static [i16] {
     static SAMPLES: OnceLock<Vec<i16>> = OnceLock::new();
     SAMPLES.get_or_init(|| {
-        let mut out = Vec::with_capacity(3000);
-        append_cue_note(&mut out, 520.0, 0.24, 1102, 34.0);
-        out.resize(out.len() + 353, 0);
-        append_cue_note(&mut out, 660.0, 0.20, 1212, 30.0);
-        out.resize(out.len() + 220, 0);
+        let mut out = Vec::with_capacity(1100);
+        append_cue_note(&mut out, 660.0, 0.20, 750, 45.0);
+        out.resize(1100, 0);
         out
     })
 }
@@ -287,7 +285,7 @@ impl Speech {
         Ok(Job { cancel, result })
     }
 
-    pub fn submit_typing_cue(&self) -> Result<Job, String> {
+    pub fn submit_typing_cue(&self, count: usize) -> Result<Job, String> {
         let speech = self.clone();
         let cancel = Arc::new(AtomicBool::new(false));
         let worker_cancel = Arc::clone(&cancel);
@@ -298,7 +296,7 @@ impl Speech {
                 let response = if worker_cancel.load(Ordering::Relaxed) {
                     Err("Speech cancelled".into())
                 } else {
-                    speech.play_typing_cue(&worker_cancel)
+                    speech.play_typing_cue(count, &worker_cancel)
                 };
                 let _ = sender.send(response);
             })
@@ -308,7 +306,7 @@ impl Speech {
 
     pub fn play_typing_cue_blocking(&self) -> Result<(), String> {
         let cancel = AtomicBool::new(false);
-        self.play_typing_cue(&cancel)
+        self.play_typing_cue(1, &cancel)
     }
 }
 
@@ -325,10 +323,7 @@ pub fn typing_command(paths: &Paths, default_config: &str, args: &[String]) -> R
                     "disabled (typing_sound = false)"
                 }
             );
-            println!(
-                "Repeat interval:  {} s (typing_interval_secs)",
-                config.typing_interval_secs
-            );
+            println!("Plays a click on each insertion.");
             println!("Audio target:     {}", config.device);
             println!("Local monitor:    press F3 inside Mikra to hear virtual-mic cues locally");
             if !config.typing_sound {
@@ -338,27 +333,16 @@ pub fn typing_command(paths: &Paths, default_config: &str, args: &[String]) -> R
         }
         Some("enable") if args.len() <= 2 => {
             if let Some(raw_secs) = args.get(1) {
-                let secs: u32 = raw_secs
-                    .parse()
-                    .ok()
-                    .filter(|&n| (1..=30).contains(&n))
-                    .ok_or("typing_interval_secs must be between 1 and 30")?;
-                let secs_str = secs.to_string();
-                crate::config::update_options(
-                    &paths.config,
-                    default_config,
-                    &[
-                        ("typing_sound", "true"),
-                        ("typing_interval_secs", &secs_str),
-                    ],
-                )?;
-            } else {
-                crate::config::update_options(
-                    &paths.config,
-                    default_config,
-                    &[("typing_sound", "true")],
-                )?;
+                if !raw_secs.parse::<u32>().is_ok_and(|n| (1..=30).contains(&n)) {
+                    return Err(usage.into());
+                }
+                println!("The legacy interval is ignored.");
             }
+            crate::config::update_options(
+                &paths.config,
+                default_config,
+                &[("typing_sound", "true")],
+            )?;
             let config = Config::load(paths)?;
             println!("Enabled typing indicator in {}.", paths.config.display());
             println!(
@@ -725,9 +709,9 @@ impl Speech {
         }
     }
 
-    fn play_typing_cue(&self, cancel: &AtomicBool) -> Result<(), String> {
+    fn play_typing_cue(&self, count: usize, cancel: &AtomicBool) -> Result<(), String> {
         let device = self.output_id()?;
-        let samples = typing_cue_samples();
+        let samples = typing_cue_samples().repeat(count);
         let status = unsafe {
             mikra_play_pcm(
                 device,
@@ -1141,12 +1125,12 @@ impl Speech {
         }
     }
 
-    fn play_typing_cue(&self, cancel: &AtomicBool) -> Result<(), String> {
+    fn play_typing_cue(&self, count: usize, cancel: &AtomicBool) -> Result<(), String> {
         let device = self.target()?;
         if cancel.load(Ordering::Relaxed) {
             return Err("Speech cancelled".into());
         }
-        let mut cursor = std::io::Cursor::new(typing_cue_pcm());
+        let mut cursor = std::io::Cursor::new(typing_cue_pcm().repeat(count));
         stream_to_pw_play(&mut cursor, TYPING_CUE_RATE, &device, None, cancel)
     }
 
@@ -1581,7 +1565,7 @@ mod tests {
         assert_eq!(samples.first().copied(), Some(0));
         assert_eq!(samples.last().copied(), Some(0));
         let voiced = samples.iter().filter(|sample| sample.abs() > 256).count();
-        assert!(voiced > 1500, "expected audible cue, got {voiced} samples");
+        assert!(voiced > 350, "expected audible cue, got {voiced} samples");
         let peak = samples.iter().map(|sample| sample.abs()).max().unwrap_or(0);
         assert!((12000..=24000).contains(&peak), "unexpected peak {peak}");
 
@@ -1603,12 +1587,10 @@ mod tests {
         typing_command(&paths, "", &["enable".into(), "5".into()]).unwrap();
         let enabled = Config::load(&paths).unwrap();
         assert!(enabled.typing_sound);
-        assert_eq!(enabled.typing_interval_secs, 5);
 
         typing_command(&paths, "", &["disable".into()]).unwrap();
         let disabled = Config::load(&paths).unwrap();
         assert!(!disabled.typing_sound);
-        assert_eq!(disabled.typing_interval_secs, 5);
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -1619,15 +1601,13 @@ mod tests {
         let config = Config::load(&paths).unwrap();
         let speech = Speech::new(&config, &paths);
         thread::sleep(Duration::from_millis(300));
-        for _ in 0..3 {
-            let cue = speech.submit_typing_cue().unwrap();
-            cue.result
-                .recv_timeout(Duration::from_secs(5))
-                .unwrap()
-                .unwrap();
-        }
+        let cue = speech.submit_typing_cue(3).unwrap();
+        cue.result
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap()
+            .unwrap();
         for _ in 0..5 {
-            let cue = speech.submit_typing_cue().unwrap();
+            let cue = speech.submit_typing_cue(1).unwrap();
             thread::sleep(Duration::from_millis(10));
             cue.cancel_and_wait();
         }

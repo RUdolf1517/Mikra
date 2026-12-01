@@ -145,7 +145,6 @@ pub struct Config {
     pub keys: [Key; 8],
     pub monitor_on_start: bool,
     pub typing_sound: bool,
-    pub typing_interval_secs: u32,
     pub update_interval_hours: u32,
     pub width: u32,
     pub suggestions: usize,
@@ -337,7 +336,6 @@ impl Config {
             .map(|key| Key::parse(key).unwrap()),
             monitor_on_start: false,
             typing_sound: false,
-            typing_interval_secs: 3,
             update_interval_hours: 0,
             width: 580,
             suggestions: MIN_SUGGESTIONS,
@@ -457,7 +455,9 @@ impl Config {
                         _ => return Err(error("typing_sound must be true or false")),
                     };
                 }
-                "typing_interval_secs" => config.typing_interval_secs = number(1, 30)?,
+                "typing_interval_secs" => {
+                    number(1, 30)?;
+                } // Legacy setting.
                 "width" => config.width = number(280, 1200)?,
                 "suggestions" => {
                     config.suggestions =
@@ -592,7 +592,6 @@ mod tests {
         assert_eq!(config.cache_mb, 32);
         assert!(config.cache_warmup);
         assert!(config.typing_sound);
-        assert_eq!(config.typing_interval_secs, 5);
         assert_eq!(
             config.keys[2],
             Key {
