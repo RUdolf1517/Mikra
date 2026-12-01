@@ -1,4 +1,3 @@
-#import <AVFoundation/AVFoundation.h>
 #import <AppKit/AppKit.h>
 #import <ApplicationServices/ApplicationServices.h>
 #import <AudioToolbox/AudioToolbox.h>
@@ -45,22 +44,107 @@ int mikra_synthesize_file(const char *voice, float rate, const char *text, const
     }
 }
 
-static int run_player(AVAudioPlayer *player, AudioDeviceID device, NSString *uid,
-                      bool (*cancelled)(const void *), const void *context) {
-    if (!player) return 4;
-    player.currentDevice = uid;
-    if (![player prepareToPlay]) return 3;
-    player.currentDevice = uid;
-    if (![player play]) return 3;
-    while (player.isPlaying) {
-        if (cancelled(context) || !mikra_audio_output_available(device)) {
-            [player stop];
-            return cancelled(context) ? 1 : 3;
-        }
-        [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.02]];
+typedef struct {
+    ExtAudioFileRef file;
+    OSStatus error;
+    bool eof;
+    NSTimeInterval last_progress;
+} CachedAudio;
+
+static void refill_cached_audio(void *context, AudioQueueRef queue, AudioQueueBufferRef buffer) {
+    CachedAudio *audio = context;
+    audio->last_progress = NSProcessInfo.processInfo.systemUptime;
+    if (audio->eof || audio->error) return;
+
+    UInt32 frames = buffer->mAudioDataBytesCapacity / 4;
+    AudioBufferList pcm = {1, {{2, buffer->mAudioDataBytesCapacity, buffer->mAudioData}}};
+    audio->error = ExtAudioFileRead(audio->file, &frames, &pcm);
+    if (audio->error) return;
+    if (!frames) {
+        audio->eof = true;
+        return;
     }
-    [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.06]];
-    return 0;
+    buffer->mAudioDataByteSize = frames * 4;
+    audio->error = AudioQueueEnqueueBuffer(queue, buffer, 0, NULL);
+}
+
+static int play_cached_audio(ExtAudioFileRef file, AudioDeviceID device, NSString *uid,
+                             bool (*cancelled)(const void *), const void *context) {
+    AudioStreamBasicDescription source = {0};
+    UInt32 size = sizeof(source);
+    if (ExtAudioFileGetProperty(file, kExtAudioFileProperty_FileDataFormat, &size, &source) != noErr ||
+        !(source.mSampleRate >= 8000 && source.mSampleRate <= 384000)) return 4;
+
+    AudioStreamBasicDescription pcm = {
+        .mSampleRate = source.mSampleRate, .mFormatID = kAudioFormatLinearPCM,
+        .mFormatFlags = kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsPacked,
+        .mBytesPerPacket = 4, .mFramesPerPacket = 1, .mBytesPerFrame = 4,
+        .mChannelsPerFrame = 2, .mBitsPerChannel = 16,
+    };
+    if (ExtAudioFileSetProperty(file, kExtAudioFileProperty_ClientDataFormat, sizeof(pcm), &pcm) != noErr) {
+        return 4;
+    }
+
+    // Callbacks run on this worker's run loop. No callback can outlive the queue or its stack context.
+    CachedAudio audio = {.file = file};
+    AudioQueueRef queue = NULL;
+    if (AudioQueueNewOutput(&pcm, refill_cached_audio, &audio, CFRunLoopGetCurrent(),
+                            kCFRunLoopDefaultMode, 0, &queue) != noErr) return 4;
+
+    int result = 4;
+    CFStringRef cf_uid = (__bridge CFStringRef)uid;
+    if (AudioQueueSetProperty(queue, kAudioQueueProperty_CurrentDevice, &cf_uid, sizeof(cf_uid)) != noErr) {
+        result = 3;
+        goto cleanup;
+    }
+    for (unsigned primed = 0; primed < 3 && !audio.eof && !audio.error; primed++) {
+        AudioQueueBufferRef buffer = NULL;
+        audio.error = AudioQueueAllocateBuffer(queue, 4096 * pcm.mBytesPerFrame, &buffer);
+        if (!audio.error) refill_cached_audio(&audio, queue, buffer);
+        if (!buffer || (primed == 0 && audio.eof)) goto cleanup;
+    }
+    if (audio.error) goto cleanup;
+    if (cancelled(context)) {
+        result = 1;
+        goto cleanup;
+    }
+    if (!mikra_audio_output_available(device) || AudioQueueStart(queue, NULL) != noErr) {
+        result = 3;
+        goto cleanup;
+    }
+
+    bool draining = false;
+    audio.last_progress = NSProcessInfo.processInfo.systemUptime;
+    while (!audio.error) {
+        if (cancelled(context)) {
+            result = 1;
+            break;
+        }
+        if (!mikra_audio_output_available(device)) {
+            result = 3;
+            break;
+        }
+        if (audio.eof && !draining) {
+            if (AudioQueueStop(queue, false) != noErr) break;
+            draining = true;
+        }
+        if (draining) {
+            UInt32 running = 0;
+            UInt32 length = sizeof(running);
+            if (AudioQueueGetProperty(queue, kAudioQueueProperty_IsRunning, &running, &length) != noErr) break;
+            if (!running) {
+                result = 0;
+                break;
+            }
+        }
+        if (NSProcessInfo.processInfo.systemUptime - audio.last_progress > 5) break;
+        CFRunLoopRunInMode(kCFRunLoopDefaultMode, .02, false);
+    }
+
+cleanup:
+    if (result != 0) AudioQueueStop(queue, true);
+    AudioQueueDispose(queue, true);
+    return result;
 }
 
 int mikra_play_file(AudioDeviceID device, const char *path,
@@ -71,10 +155,13 @@ int mikra_play_file(AudioDeviceID device, const char *path,
         NSString *uid = mikra_device_uid(device);
         if (!uid) return 3;
         NSString *file_path = [NSString stringWithUTF8String:path];
-        NSURL *url = file_path ? [NSURL fileURLWithPath:file_path] : nil;
-        NSError *error = nil;
-        AVAudioPlayer *player = url ? [[AVAudioPlayer alloc] initWithContentsOfURL:url error:&error] : nil;
-        return run_player(player, device, uid, cancelled, context);
+        if (!file_path) return 4;
+        NSURL *url = [NSURL fileURLWithPath:file_path];
+        ExtAudioFileRef file = NULL;
+        if (ExtAudioFileOpenURL((__bridge CFURLRef)url, &file) != noErr) return 4;
+        int result = play_cached_audio(file, device, uid, cancelled, context);
+        ExtAudioFileDispose(file);
+        return result;
     }
 }
 

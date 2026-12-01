@@ -1673,6 +1673,42 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "requires BlackHole 2ch"]
+    fn cached_audio_replays_and_cancels() {
+        let path =
+            std::env::temp_dir().join(format!("mikra-cache-playback-{}.wav", std::process::id()));
+        let pcm = typing_cue_pcm().repeat(3);
+        let mut wav = crate::cache::wav_header(TYPING_CUE_RATE, pcm.len() as u32).to_vec();
+        wav.extend(pcm);
+        fs::write(&path, wav).unwrap();
+        let c_path = CString::new(path.to_str().unwrap()).unwrap();
+        let device = unsafe { mikra_speech_output(c"BlackHole 2ch".as_ptr()) };
+        assert_ne!(device, 0);
+        let cancel = AtomicBool::new(false);
+        let play = || unsafe {
+            mikra_play_file(
+                device,
+                c_path.as_ptr(),
+                macos_cancelled,
+                std::ptr::from_ref(&cancel).cast(),
+            )
+        };
+
+        assert_eq!(play(), 0);
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                thread::sleep(Duration::from_millis(100));
+                cancel.store(true, Ordering::Relaxed);
+            });
+            assert_eq!(play(), 1);
+        });
+        cancel.store(false, Ordering::Relaxed);
+        assert_eq!(play(), 0);
+        fs::remove_file(path).unwrap();
+    }
+
     #[test]
     #[ignore = "requires the platform virtual microphone"]
     fn replaces_speech_and_reports_missing_device() {
