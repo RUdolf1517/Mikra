@@ -64,29 +64,16 @@ mikra
 
 ### Update
 
-On **Fedora** (`fish`), stop any running instance, install the latest `x86_64` release binary and bundled dictionaries (keeping your `~/.config/mikra/config.conf` intact), ensure the neural voices are installed, and relaunch Mikra:
+On **Fedora**, run the scripts from the Fedora release archive or the project checkout:
 
-```fish
-pkill mikra; or true
-
-cd /tmp
-set tag (curl -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/RUdolf1517/Mikra/releases/latest | string replace -r '.*/tag/' '')
-curl -fLO https://github.com/RUdolf1517/Mikra/releases/download/$tag/mikra-$tag-fedora-44-x86_64.tar.gz
-tar -xzf mikra-$tag-fedora-44-x86_64.tar.gz
-
-set -q XDG_CONFIG_HOME; and set cfg $XDG_CONFIG_HOME; or set cfg ~/.config
-set -q XDG_DATA_HOME; and set data $XDG_DATA_HOME/mikra; or set data ~/.local/share/mikra
-mkdir -p ~/.local/bin $data $cfg/pipewire/pipewire.conf.d
-install -m 755 mikra-$tag-fedora-44-x86_64/mikra ~/.local/bin/mikra
-install -m 644 mikra-$tag-fedora-44-x86_64/data/en.txt mikra-$tag-fedora-44-x86_64/data/ru.txt mikra-$tag-fedora-44-x86_64/data/phrases.txt $data/
-install -m 644 mikra-$tag-fedora-44-x86_64/packaging/mikra.pipewire.conf $cfg/pipewire/pipewire.conf.d/90-mikra.conf
-systemctl --user restart pipewire pipewire-pulse wireplumber
-cd ~; rm -rf /tmp/mikra-$tag-fedora-44-x86_64*
-
-mikra voices install
-mikra check
-mikra
+```sh
+bash packaging/fedora-update.sh
+bash packaging/fedora-auto-update.sh enable
 ```
+
+The updater checks the release archive against `SHA256SUMS`, then replaces the binary for the current user. Existing config, dictionaries, voice models, and PipeWire settings stay in place. The daily timer runs while your systemd user session is available. Use `~/.local/bin/mikra-fedora-auto-update status` to check the timer or `~/.local/bin/mikra-fedora-auto-update disable` to turn it off. Restart Mikra when you are ready to use the new binary.
+
+For a clearer Fedora voice, run `bash packaging/fedora-update.sh --voices` once to install offline Piper voices, then inspect the selected engine with `mikra check`. Set `robotic = false` and leave `voice_ru` and `voice_en` empty to prefer the installed natural voices. If the voice level needs adjustment, set `speech_gain` in `config.conf`. Fedora defaults to `160`; `100` keeps the original level.
 
 If you previously added a manual `mikra toggle` command in **System Settings → Keyboard → Shortcuts** on `v0.4.2` or earlier, remove that manual entry so it does not conflict with the `hotkey` registered automatically from `config.conf`.
 

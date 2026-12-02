@@ -42,6 +42,8 @@ pub struct Speech {
     #[cfg(target_os = "linux")]
     robotic: bool,
     #[cfg(target_os = "linux")]
+    speech_gain: u32,
+    #[cfg(target_os = "linux")]
     user_data: Option<PathBuf>,
 }
 
@@ -185,6 +187,8 @@ impl Speech {
             cache: Cache::new(paths.cache.clone(), config.cache_mb),
             #[cfg(target_os = "linux")]
             robotic: config.robotic,
+            #[cfg(target_os = "linux")]
+            speech_gain: config.speech_gain,
             #[cfg(target_os = "linux")]
             user_data: Paths::user_data(),
         }
@@ -732,6 +736,14 @@ impl Speech {
 }
 
 #[cfg(target_os = "linux")]
+#[derive(Clone, Copy)]
+struct Playback<'a> {
+    device: &'a str,
+    gain: u32,
+    latency: &'static str,
+}
+
+#[cfg(target_os = "linux")]
 enum LinuxEngine {
     Piper {
         binary: PathBuf,
@@ -1069,6 +1081,11 @@ impl Speech {
         if cancel.load(Ordering::Relaxed) {
             return Err("Speech cancelled".into());
         }
+        let output = Playback {
+            device: &device,
+            gain: self.speech_gain,
+            latency: "60ms",
+        };
         let cache_dest = self.cache_entry(&engine, language, text);
         if let Some(hit) = cache_dest
             .as_deref()
@@ -1077,7 +1094,7 @@ impl Speech {
             if let Ok(mut file) = fs::File::open(&hit) {
                 match wav_rate(&mut file, "Cached speech") {
                     Ok(Some(sample_rate)) => {
-                        return stream_to_pw_play(&mut file, sample_rate, &device, None, cancel);
+                        return stream_to_pw_play(&mut file, sample_rate, output, None, cancel);
                     }
                     _ => {
                         let _ = fs::remove_file(&hit);
@@ -1088,14 +1105,9 @@ impl Speech {
 
         let record = cache_dest.is_some();
         match engine {
-            LinuxEngine::Piper { binary, model } => self.play_piper(
-                &binary,
-                &model,
-                &device,
-                text,
-                cache_dest.as_deref(),
-                cancel,
-            ),
+            LinuxEngine::Piper { binary, model } => {
+                self.play_piper(&binary, &model, output, text, cache_dest.as_deref(), cancel)
+            }
             LinuxEngine::Rhvoice {
                 binary,
                 profile,
@@ -1105,7 +1117,7 @@ impl Speech {
                 play_wav_stream(
                     &mut cmd,
                     "RHVoice",
-                    &device,
+                    output,
                     text,
                     record.then_some((&self.cache, cache_dest.as_deref().unwrap())),
                     cancel,
@@ -1116,7 +1128,7 @@ impl Speech {
                 play_wav_stream(
                     &mut cmd,
                     "eSpeak NG",
-                    &device,
+                    output,
                     text,
                     record.then_some((&self.cache, cache_dest.as_deref().unwrap())),
                     cancel,
@@ -1131,14 +1143,19 @@ impl Speech {
             return Err("Speech cancelled".into());
         }
         let mut cursor = std::io::Cursor::new(typing_cue_pcm().repeat(count));
-        stream_to_pw_play(&mut cursor, TYPING_CUE_RATE, &device, None, cancel)
+        let output = Playback {
+            device: &device,
+            gain: 100,
+            latency: "25ms",
+        };
+        stream_to_pw_play(&mut cursor, TYPING_CUE_RATE, output, None, cancel)
     }
 
     fn play_piper(
         &self,
         binary: &Path,
         model: &Path,
-        device: &str,
+        output: Playback<'_>,
         text: &str,
         cache_dest: Option<&Path>,
         cancel: &AtomicBool,
@@ -1167,7 +1184,7 @@ impl Speech {
                 stream_to_pw_play(
                     &mut audio,
                     sample_rate,
-                    device,
+                    output,
                     captured_pcm.as_mut(),
                     cancel,
                 )?;
@@ -1318,11 +1335,31 @@ fn write_silence(output: &mut impl Write, sample_rate: u32, millis: u32) -> std:
     Ok(())
 }
 
+#[cfg(any(target_os = "linux", test))]
+fn apply_speech_gain(bytes: &mut [u8], gain: u32) {
+    if gain == 100 {
+        return;
+    }
+    const KNEE: i32 = 24_576;
+    const HEADROOM: i32 = i16::MAX as i32 - KNEE;
+    for pair in bytes.chunks_exact_mut(2) {
+        let sample = i32::from(i16::from_le_bytes([pair[0], pair[1]]));
+        let scaled = sample.abs() * gain as i32 / 100;
+        let limited = if scaled > KNEE {
+            let extra = scaled - KNEE;
+            KNEE + (extra * HEADROOM) / (extra + HEADROOM)
+        } else {
+            scaled
+        };
+        pair.copy_from_slice(&((limited * sample.signum()) as i16).to_le_bytes());
+    }
+}
+
 #[cfg(target_os = "linux")]
 fn stream_to_pw_play(
     audio: &mut impl Read,
     sample_rate: u32,
-    device: &str,
+    output: Playback<'_>,
     mut capture: Option<&mut Vec<u8>>,
     cancel: &AtomicBool,
 ) -> Result<(), String> {
@@ -1338,9 +1375,9 @@ fn stream_to_pw_play(
                 "--format",
                 "s16",
                 "--latency",
-                "25ms",
+                output.latency,
                 "--target",
-                device,
+                output.device,
                 "--properties",
                 "{ node.dont-fallback = true node.dont-reconnect = true node.dont-move = true }",
                 "-",
@@ -1353,32 +1390,37 @@ fn stream_to_pw_play(
         let mut sink = player.stdin.take().unwrap();
         write_silence(&mut sink, sample_rate, 60).map_err(|error| format!("pw-play: {error}"))?;
         let mut buffer = [0u8; 4096];
-        let mut total_bytes = 0usize;
+        let mut carry = 0;
         loop {
             if cancel.load(Ordering::Relaxed) {
                 return Err("Speech cancelled".into());
             }
-            match audio.read(&mut buffer) {
+            match audio.read(&mut buffer[carry..]) {
                 Ok(0) => break,
                 Ok(count) => {
-                    sink.write_all(&buffer[..count])
-                        .map_err(|error| format!("pw-play: {error}"))?;
-                    total_bytes = total_bytes.wrapping_add(count);
+                    let size = count + carry;
+                    let even = size & !1;
                     if let Some(pcm) = capture.as_mut() {
-                        if pcm.len().saturating_add(count) <= MAX_ENTRY_BYTES {
-                            pcm.extend_from_slice(&buffer[..count]);
+                        if pcm.len().saturating_add(even) <= MAX_ENTRY_BYTES {
+                            pcm.extend_from_slice(&buffer[..even]);
                         } else {
                             capture = None;
                         }
+                    }
+                    apply_speech_gain(&mut buffer[..even], output.gain);
+                    sink.write_all(&buffer[..even])
+                        .map_err(|error| format!("pw-play: {error}"))?;
+                    carry = size - even;
+                    if carry != 0 {
+                        buffer[0] = buffer[even];
                     }
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
                 Err(error) => return Err(format!("Could not read speech audio: {error}")),
             }
         }
-        if total_bytes & 1 != 0 {
-            sink.write_all(&[0])
-                .map_err(|error| format!("pw-play: {error}"))?;
+        if carry != 0 {
+            return Err("The speech engine returned a partial PCM sample.".into());
         }
         write_silence(&mut sink, sample_rate, 120).map_err(|error| format!("pw-play: {error}"))?;
         sink.flush().map_err(|error| format!("pw-play: {error}"))
@@ -1394,7 +1436,7 @@ fn stream_to_pw_play(
 fn play_wav_stream(
     command: &mut Command,
     label: &str,
-    device: &str,
+    output: Playback<'_>,
     text: &str,
     cache_target: Option<(&Cache, &Path)>,
     cancel: &AtomicBool,
@@ -1423,7 +1465,7 @@ fn play_wav_stream(
                 stream_to_pw_play(
                     &mut audio,
                     sample_rate,
-                    device,
+                    output,
                     captured_pcm.as_mut(),
                     cancel,
                 )?;
@@ -1496,6 +1538,25 @@ mod tests {
     use super::*;
     #[cfg(target_os = "macos")]
     use std::time::Duration;
+
+    #[test]
+    fn speech_gain_amplifies_quiet_pcm_without_clipping() {
+        let samples = [-32768i16, -1000, 0, 1000, 30000, 32767];
+        let mut bytes: Vec<_> = samples
+            .iter()
+            .flat_map(|value| value.to_le_bytes())
+            .collect();
+        let original = bytes.clone();
+        apply_speech_gain(&mut bytes, 100);
+        assert_eq!(bytes, original);
+        apply_speech_gain(&mut bytes, 160);
+        let got: Vec<_> = bytes
+            .chunks_exact(2)
+            .map(|pair| i16::from_le_bytes([pair[0], pair[1]]))
+            .collect();
+        assert_eq!(&got[1..4], &[-1600, 0, 1600]);
+        assert!(got[0] > i16::MIN && got[5] < i16::MAX && got[4] < got[5]);
+    }
 
     #[test]
     fn parses_streamed_wav_headers_and_handles_empty_output() {

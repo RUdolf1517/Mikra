@@ -160,6 +160,8 @@ pub struct Config {
     pub language: Language,
     pub rate: u32,
     pub robotic: bool,
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub speech_gain: u32,
     pub translate: bool,
     pub cache_mb: u32,
     pub cache_warmup: bool,
@@ -351,6 +353,7 @@ impl Config {
             language: Language::Auto,
             rate: 175,
             robotic: false,
+            speech_gain: 160,
             translate: false,
             cache_mb: 64,
             cache_warmup: false,
@@ -493,6 +496,7 @@ impl Config {
                     };
                 }
                 "rate" => config.rate = number(80, 450)?,
+                "speech_gain" => config.speech_gain = number(50, 300)?,
                 "robotic" => {
                     config.robotic = match value {
                         "true" => true,

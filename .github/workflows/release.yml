@@ -202,6 +202,7 @@ jobs:
           install -m 755 target/release/mikra "stage/${ARCHIVE}/mikra"
           install -m 644 data/en.txt data/ru.txt data/phrases.txt data/ATTRIBUTION.md "stage/${ARCHIVE}/data/"
           install -m 644 packaging/config.conf packaging/mikra.pipewire.conf "stage/${ARCHIVE}/packaging/"
+          install -m 755 packaging/fedora-update.sh packaging/fedora-auto-update.sh "stage/${ARCHIVE}/packaging/"
           install -m 644 README.md LICENSE "stage/${ARCHIVE}/"
           tar -C stage -czf "${ARCHIVE}.tar.gz" "${ARCHIVE}"
 
