@@ -225,6 +225,24 @@ impl Speech {
         };
         for &language in languages {
             let voice = self.check_voice(language)?;
+            #[cfg(target_os = "linux")]
+            if let LinuxEngine::Piper { binary, model } = self.engine(language)? {
+                // A version string alone cannot verify the model or its runtime libraries.
+                let mut cmd = self.build_piper_synth(&binary, &model);
+                let text = if language == Language::Ru {
+                    "Проверка"
+                } else {
+                    "Test"
+                };
+                let pcm =
+                    synthesize_raw_pcm(&mut cmd, "Piper", text, false, &AtomicBool::new(false))?;
+                if pcm.len() < 2 || pcm.len() % 2 != 0 || pcm.iter().all(|&b| b == 0) {
+                    return Err(format!(
+                        "Piper produced no usable speech for {}",
+                        model.display()
+                    ));
+                }
+            }
             println!(
                 "{} voice: {voice}",
                 match language {
@@ -238,6 +256,30 @@ impl Speech {
         println!("Audio target: {} ({device})", self.device);
         #[cfg(target_os = "linux")]
         if self.device == "mikra_sink" {
+            // An idle loopback may only connect once a client starts streaming.
+            if Command::new("pw-link")
+                .arg("--version")
+                .output()
+                .is_ok_and(|output| output.status.success())
+            {
+                let mut linked = false;
+                for attempt in 0..5 {
+                    let links = captured(Command::new("pw-link").arg("-l"), "PipeWire links")?;
+                    if mikra_loopback_linked(&links) {
+                        linked = true;
+                        break;
+                    }
+                    if attempt < 4 {
+                        thread::sleep(Duration::from_millis(50));
+                    }
+                }
+                if !linked {
+                    return Err(
+                        "Mikra Microphone is not linked to mikra_sink. Update 90-mikra.conf and restart PipeWire."
+                            .into(),
+                    );
+                }
+            }
             if let Ok(default_sink) = captured(
                 Command::new("pactl").arg("get-default-sink"),
                 "System audio output",
@@ -826,29 +868,6 @@ impl Speech {
                         .into(),
                 );
             }
-            if Command::new("pw-link")
-                .arg("--version")
-                .output()
-                .is_ok_and(|output| output.status.success())
-            {
-                let mut linked = false;
-                for attempt in 0..5 {
-                    let links = captured(Command::new("pw-link").arg("-l"), "PipeWire links")?;
-                    if mikra_loopback_linked(&links) {
-                        linked = true;
-                        break;
-                    }
-                    if attempt < 4 {
-                        thread::sleep(Duration::from_millis(50));
-                    }
-                }
-                if !linked {
-                    return Err(
-                        "Mikra Microphone is not linked to mikra_sink. Update 90-mikra.conf and restart PipeWire."
-                            .into(),
-                    );
-                }
-            }
         }
         Ok(self.device.clone())
     }
@@ -1086,7 +1105,7 @@ impl Speech {
             }
         }
 
-        let record = cache_dest.is_some();
+        let cache_target = cache_dest.as_deref().map(|path| (&self.cache, path));
         match engine {
             LinuxEngine::Piper { binary, model } => self.play_piper(
                 &binary,
@@ -1102,25 +1121,11 @@ impl Speech {
                 data_dir,
             } => {
                 let mut cmd = self.build_rhvoice_synth(&binary, &profile, data_dir.as_deref());
-                play_wav_stream(
-                    &mut cmd,
-                    "RHVoice",
-                    &device,
-                    text,
-                    record.then_some((&self.cache, cache_dest.as_deref().unwrap())),
-                    cancel,
-                )
+                play_wav_stream(&mut cmd, "RHVoice", &device, text, cache_target, cancel)
             }
             LinuxEngine::Espeak { voice } => {
                 let mut cmd = self.build_espeak_synth(&voice);
-                play_wav_stream(
-                    &mut cmd,
-                    "eSpeak NG",
-                    &device,
-                    text,
-                    record.then_some((&self.cache, cache_dest.as_deref().unwrap())),
-                    cancel,
-                )
+                play_wav_stream(&mut cmd, "eSpeak NG", &device, text, cache_target, cancel)
             }
         }
     }
@@ -1326,6 +1331,19 @@ fn stream_to_pw_play(
     mut capture: Option<&mut Vec<u8>>,
     cancel: &AtomicBool,
 ) -> Result<(), String> {
+    use std::io::{BufRead, BufReader};
+    // Wait for the first samples before opening a real-time playback stream.
+    let mut audio = BufReader::new(audio);
+    if audio
+        .fill_buf()
+        .map_err(|e| format!("Could not read audio: {e}"))?
+        .is_empty()
+    {
+        return Err("No audio samples received.".into());
+    }
+    if cancel.load(Ordering::Relaxed) {
+        return Err("Speech cancelled".into());
+    }
     let rate = sample_rate.to_string();
     let mut player = start(
         Command::new("pw-play")
@@ -1368,6 +1386,8 @@ fn stream_to_pw_play(
                         if pcm.len().saturating_add(count) <= MAX_ENTRY_BYTES {
                             pcm.extend_from_slice(&buffer[..count]);
                         } else {
+                            // The caller still owns the buffer and would save its prefix.
+                            pcm.clear();
                             capture = None;
                         }
                     }
@@ -1427,6 +1447,9 @@ fn play_wav_stream(
                     captured_pcm.as_mut(),
                     cancel,
                 )?;
+            } else {
+                wait_for(label, &mut synth, cancel)?;
+                return Err(format!("{label} returned no WAV audio."));
             }
             wait_for(label, &mut synth, cancel)
         })();
@@ -1452,9 +1475,15 @@ fn play_wav_stream(
 #[cfg(any(target_os = "linux", test))]
 fn mikra_loopback_linked(links: &str) -> bool {
     let mut in_mikra_sink = false;
+    let mut in_capture = false;
     for line in links.lines() {
         if !line.starts_with(char::is_whitespace) {
             in_mikra_sink = line.trim_end().starts_with("mikra_sink:");
+            in_capture = line.starts_with("mikra_capture:");
+        } else if in_capture {
+            if line.trim_start().starts_with("|<- mikra_sink:") {
+                return true;
+            }
         } else if in_mikra_sink {
             let trimmed = line.trim_start();
             if let Some(peer) = trimmed.strip_prefix("|-> ") {
@@ -1512,6 +1541,25 @@ mod tests {
         assert_eq!(wav_rate(&mut cursor, "RHVoice").unwrap(), Some(24000));
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn empty_synthesis_fails_before_playback() {
+        let cancel = AtomicBool::new(false);
+        let err =
+            stream_to_pw_play(&mut std::io::empty(), 22050, "unused", None, &cancel).unwrap_err();
+        assert!(err.contains("No audio samples"));
+        let err = play_wav_stream(
+            Command::new("sh").args(["-c", "cat >/dev/null"]),
+            "test",
+            "unused",
+            "hello",
+            None,
+            &cancel,
+        )
+        .unwrap_err();
+        assert!(err.contains("no WAV audio"));
+    }
+
     #[test]
     fn detects_mikra_loopback_link_only_from_mikra_sink() {
         let valid = concat!(
@@ -1519,6 +1567,9 @@ mod tests {
             "mikra_sink:monitor_MONO\n  |-> mikra_capture:input_MONO\n",
         );
         assert!(mikra_loopback_linked(valid));
+        assert!(mikra_loopback_linked(
+            "mikra_capture:input_MONO\n  |<- mikra_sink:monitor_MONO\n"
+        ));
 
         let hijacked = concat!(
             "alsa_output.pci:monitor_FL\n  |-> mikra_capture:input_MONO\n",
