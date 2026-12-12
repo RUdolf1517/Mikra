@@ -64,29 +64,31 @@ mikra
 
 ### Update
 
-On **Fedora** (`fish`), stop any running instance, install the latest `x86_64` release binary and bundled dictionaries (keeping your `~/.config/mikra/config.conf` intact), ensure the neural voices are installed, and relaunch Mikra:
+On **Fedora x86_64**, run these commands from the repository root or a release
+directory containing the updater scripts (v0.5.0 archives do not include them).
 
-```fish
-pkill mikra; or true
-
-cd /tmp
-set tag (curl -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/RUdolf1517/Mikra/releases/latest | string replace -r '.*/tag/' '')
-curl -fLO https://github.com/RUdolf1517/Mikra/releases/download/$tag/mikra-$tag-fedora-44-x86_64.tar.gz
-tar -xzf mikra-$tag-fedora-44-x86_64.tar.gz
-
-set -q XDG_CONFIG_HOME; and set cfg $XDG_CONFIG_HOME; or set cfg ~/.config
-set -q XDG_DATA_HOME; and set data $XDG_DATA_HOME/mikra; or set data ~/.local/share/mikra
-mkdir -p ~/.local/bin $data $cfg/pipewire/pipewire.conf.d
-install -m 755 mikra-$tag-fedora-44-x86_64/mikra ~/.local/bin/mikra
-install -m 644 mikra-$tag-fedora-44-x86_64/data/en.txt mikra-$tag-fedora-44-x86_64/data/ru.txt mikra-$tag-fedora-44-x86_64/data/phrases.txt $data/
-install -m 644 mikra-$tag-fedora-44-x86_64/packaging/mikra.pipewire.conf $cfg/pipewire/pipewire.conf.d/90-mikra.conf
-systemctl --user restart pipewire pipewire-pulse wireplumber
-cd ~; rm -rf /tmp/mikra-$tag-fedora-44-x86_64*
-
-mikra voices install
-mikra check
-mikra
+```sh
+bash packaging/fedora-update.sh
+~/.local/bin/mikra check
 ```
+
+The updater verifies the release SHA256SUMS and executable version before
+replacing the user binary. It preserves existing configuration, dictionaries,
+voices and PipeWire files. Use `--voices` to install default voices too.
+Quit Mikra with Ctrl+Q and launch it again to use the new binary.
+If the updater created the PipeWire configuration, restart PipeWire before
+checking audio. This interrupts active audio sessions.
+
+```sh
+systemctl --user restart pipewire pipewire-pulse wireplumber
+```
+
+Optional daily updates use a systemd user timer. Run
+`bash packaging/fedora-auto-update.sh enable` once. Use
+`~/.local/bin/mikra-fedora-auto-update status` or
+`~/.local/bin/mikra-fedora-auto-update disable` to manage it.
+The timer installs stable releases independently of notification preferences.
+Running processes continue using their current version until restarted.
 
 If you previously added a manual `mikra toggle` command in **System Settings → Keyboard → Shortcuts** on `v0.4.2` or earlier, remove that manual entry so it does not conflict with the `hotkey` registered automatically from `config.conf`.
 
