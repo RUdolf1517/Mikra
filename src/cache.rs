@@ -55,7 +55,7 @@ impl Cache {
         if !self.enabled() {
             return None;
         }
-        let meta = fs::metadata(path).ok()?;
+        let meta = fs::symlink_metadata(path).ok()?;
         if !meta.is_file() || meta.len() <= 44 {
             return None;
         }
@@ -198,11 +198,10 @@ impl Cache {
         let mut bytes = 0u64;
         for entry in read_dir.flatten() {
             let path = entry.path();
-            let is_part = path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| name.contains(".part."));
-            if !is_cached_audio(&path) && !is_part {
+            let is_part = is_staged_audio(&path);
+            if (!is_cached_audio(&path) && !is_part)
+                || !entry.file_type().is_ok_and(|ty| ty.is_file())
+            {
                 continue;
             }
             let size = entry.metadata().map_or(0, |meta| meta.len());
@@ -260,11 +259,31 @@ pub fn command(paths: &Paths, args: &[String]) -> Result<(), String> {
     }
 }
 
+fn is_key(key: &str) -> bool {
+    key.len() == 64 && key.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+fn is_staged_audio(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    let Some((key, suffix)) = name.split_once(".part.") else {
+        return false;
+    };
+    let Some((pid, seq)) = suffix.split_once('.') else {
+        return false;
+    };
+    is_key(key) && pid.parse::<u32>().is_ok() && seq.parse::<u64>().is_ok()
+}
+
 fn is_cached_audio(path: &Path) -> bool {
-    matches!(
-        path.extension().and_then(|ext| ext.to_str()),
-        Some("wav" | "aiff")
-    )
+    path.file_stem()
+        .and_then(|name| name.to_str())
+        .is_some_and(is_key)
+        && matches!(
+            path.extension().and_then(|ext| ext.to_str()),
+            Some("wav" | "aiff")
+        )
 }
 
 fn format_bytes(bytes: u64) -> String {
@@ -435,10 +454,21 @@ mod tests {
             dir: dir.clone(),
             max_bytes: 2500,
         };
-        let first = dir.join("first.wav");
-        let second = dir.join("second.wav");
-        let third = dir.join("third.wav");
+        let first = cache.entry_path("test", "en", "175", false, "first");
+        let second = cache.entry_path("test", "en", "175", false, "second");
+        let third = cache.entry_path("test", "en", "175", false, "third");
 
+        let unrelated = [
+            dir.join("memo.wav"),
+            dir.join("song.aiff"),
+            dir.join("a.part.txt"),
+        ];
+        fs::create_dir_all(&dir).unwrap();
+        for path in &unrelated {
+            fs::write(path, vec![0; 3000]).unwrap();
+        }
+        let staged = cache.staged_path(&first).unwrap();
+        fs::write(&staged, b"partial").unwrap();
         let pcm = vec![1u8; 1000];
         cache.store_wav_pcm(&first, 22050, &pcm).unwrap();
         let older = SystemTime::now() - Duration::from_secs(30);
@@ -475,6 +505,8 @@ mod tests {
 
         let (removed, _) = cache.clear().unwrap();
         assert_eq!(removed, 2);
+        assert!(!staged.exists());
+        assert!(unrelated.iter().all(|path| path.exists()));
         assert_eq!(cache.stats().unwrap(), (0, 0));
         let _ = fs::remove_dir_all(&dir);
     }

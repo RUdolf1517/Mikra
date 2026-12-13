@@ -208,12 +208,6 @@ impl Speech {
         }
     }
 
-    pub fn check_ready(&self, language: Language) -> Result<(), String> {
-        self.target()?;
-        self.check_voice(language)?;
-        Ok(())
-    }
-
     pub fn check(&self) -> Result<(), String> {
         let device = self.target()?;
         let languages: &[Language] = match &self.language {
@@ -296,7 +290,7 @@ impl Speech {
 
     #[cfg(test)]
     pub fn submit(&self, text: String, previous: Option<Job>) -> Result<Job, String> {
-        self.submit_with_language(text, None, previous)
+        self.submit_with_language(text, None, previous, None)
     }
 
     pub fn submit_with_language(
@@ -304,6 +298,7 @@ impl Speech {
         text: String,
         forced: Option<Language>,
         previous: Option<Job>,
+        cue: Option<Job>,
     ) -> Result<Job, String> {
         let speech = self.clone();
         let cancel = Arc::new(AtomicBool::new(false));
@@ -312,6 +307,10 @@ impl Speech {
         thread::Builder::new()
             .name("mikra-speech".into())
             .spawn(move || {
+                // Never wait for PipeWire or Core Audio on the UI thread.
+                if let Some(cue) = cue {
+                    cue.cancel_and_wait();
+                }
                 if let Some(previous) = previous {
                     // Reap the previous process(es) before starting another utterance.
                     previous.cancel_and_wait();
@@ -1517,7 +1516,11 @@ fn wav_rate(audio: &mut impl std::io::Read, label: &str) -> Result<Option<u32>, 
     {
         return Err(format!("{label} returned an unsupported WAV format."));
     }
-    Ok(Some(u32::from_le_bytes(header[24..28].try_into().unwrap())))
+    let rate = u32::from_le_bytes(header[24..28].try_into().unwrap());
+    if !(8000..=384000).contains(&rate) {
+        return Err(format!("{label} returned an invalid sample rate."));
+    }
+    Ok(Some(rate))
 }
 
 #[cfg(test)]
@@ -1525,6 +1528,14 @@ mod tests {
     use super::*;
     #[cfg(target_os = "macos")]
     use std::time::Duration;
+
+    #[test]
+    fn rejects_impossible_sample_rates() {
+        for rate in [0, 1, 999999] {
+            let header = crate::cache::wav_header(rate, 4);
+            assert!(wav_rate(&mut &header[..], "test").is_err());
+        }
+    }
 
     #[test]
     fn parses_streamed_wav_headers_and_handles_empty_output() {

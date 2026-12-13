@@ -445,7 +445,10 @@ fn parse_sample_rate(json: &str) -> Option<u32> {
     let (_, rest) = json.split_once("\"sample_rate\"")?;
     let rest = rest.trim_start().strip_prefix(':')?.trim_start();
     let digits: String = rest.chars().take_while(|ch| ch.is_ascii_digit()).collect();
-    digits.parse::<u32>().ok().filter(|&rate| rate >= 8000)
+    digits
+        .parse::<u32>()
+        .ok()
+        .filter(|rate| (8000..=384000).contains(rate))
 }
 
 #[cfg(target_os = "linux")]
@@ -911,6 +914,7 @@ mod tests {
         let sample = r#"{"audio": {"sample_rate": 22050, "quality": "medium"}}"#;
         assert_eq!(parse_sample_rate(sample), Some(22050));
         assert_eq!(parse_sample_rate("{}"), None);
+        assert_eq!(parse_sample_rate(r#"{"sample_rate":4294967295}"#), None);
     }
 
     #[cfg(target_os = "linux")]

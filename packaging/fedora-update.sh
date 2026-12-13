@@ -75,7 +75,11 @@ tar -xzf "$tmp/$archive" --no-same-owner --no-same-permissions -C "$stage" --str
 for file in mikra data/{en,ru,phrases}.txt packaging/{config.conf,mikra.pipewire.conf}; do
   [[ -f "$stage/$file" && ! -L "$stage/$file" ]] || fail "Invalid archive member: $file"
 done
-reported=$("$stage/mikra" --version) || fail 'The downloaded binary cannot run. Check Fedora runtime dependencies.'
+# Verify on the installation filesystem. Temporary storage can be mounted noexec.
+mkdir -p "$bin"
+new_binary=$(mktemp "$bin/.mikra-update.XXXXXX")
+install -m 755 "$stage/mikra" "$new_binary"
+reported=$("$new_binary" --version) || fail 'The downloaded binary cannot run. Check Fedora runtime dependencies.'
 [[ $reported == "mikra $version" ]] || fail 'The downloaded binary does not match the release.'
 
 # Existing settings, voice packs, dictionaries and PipeWire files belong to the user.
@@ -90,8 +94,6 @@ if [[ ! -e "$pipewire" && ! -L "$pipewire" ]]; then
   install_missing "$stage/packaging/mikra.pipewire.conf" "$pipewire"
   printf 'PipeWire setup installed. Restart PipeWire when convenient to enable the virtual microphone.\n'
 fi
-new_binary=$(mktemp "$bin/.mikra-update.XXXXXX")
-install -m 755 "$stage/mikra" "$new_binary"
 mv -fT -- "$new_binary" "$bin/mikra"
 printf 'Installed Mikra %s. A running Mikra will pick up the update on restart.\n' "$version"
 
