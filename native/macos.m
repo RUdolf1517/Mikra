@@ -32,7 +32,10 @@ static const struct { unsigned key; UInt32 physical; } key_map[] = {
     {'0', kVK_ANSI_0}, {'1', kVK_ANSI_1}, {'2', kVK_ANSI_2}, {'3', kVK_ANSI_3},
     {'4', kVK_ANSI_4}, {'5', kVK_ANSI_5}, {'6', kVK_ANSI_6}, {'7', kVK_ANSI_7},
     {'8', kVK_ANSI_8}, {'9', kVK_ANSI_9}, {' ', kVK_Space},
-    {',', kVK_ANSI_Comma},
+    {',', kVK_ANSI_Comma}, {'.', kVK_ANSI_Period}, {'/', kVK_ANSI_Slash},
+    {'-', kVK_ANSI_Minus}, {'=', kVK_ANSI_Equal}, {';', kVK_ANSI_Semicolon},
+    {'[', kVK_ANSI_LeftBracket}, {']', kVK_ANSI_RightBracket},
+    {'\\', kVK_ANSI_Backslash}, {'\'', kVK_ANSI_Quote}, {'`', kVK_ANSI_Grave},
     {0xff52, kVK_UpArrow}, {0xff54, kVK_DownArrow}, {0xff51, kVK_LeftArrow},
     {0xff53, kVK_RightArrow}, {0xff09, kVK_Tab}, {0xff0d, kVK_Return},
     {0xff1b, kVK_Escape}, {0xff08, kVK_Delete}, {0xffff, kVK_ForwardDelete},
@@ -153,6 +156,7 @@ static OSStatus register_shortcut(unsigned key, unsigned modifiers, UInt32 ident
     for (size_t i = 0; i < sizeof(key_map) / sizeof(key_map[0]); i++) {
         if (key_map[i].key == key) physical = key_map[i].physical;
     }
+    if (physical == UINT32_MAX) return paramErr;
     UInt32 flags = (modifiers & 1 ? shiftKey : 0) | (modifiers & 2 ? controlKey : 0)
         | (modifiers & 4 ? optionKey : 0) | (modifiers & 8 ? cmdKey : 0);
     return RegisterEventHotKey(physical, flags, (EventHotKeyID){0x4d696b72, identifier},
@@ -286,7 +290,7 @@ int ui_run(void *state, unsigned width, unsigned rows, unsigned hotkey, unsigned
         NSTimer *timer = [NSTimer scheduledTimerWithTimeInterval:0.06 repeats:YES block:^(__unused NSTimer *active) {
             if (!done) {
                 if (panel.isVisible) sync_editor();
-                mikra_tick(app_state);
+                mikra_tick(app_state, panel.isVisible);
             }
         }];
         mikra_ready(app_state);

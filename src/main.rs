@@ -442,12 +442,13 @@ impl App {
             self.notice("Text is too long. Enter up to 16 KiB of UTF-8 text.");
             return;
         }
-        if let Some(cue) = self.typing_job.take() {
-            cue.cancel_and_wait();
-        }
+        let cue = self.typing_job.take();
         self.pending_typing_clicks = 0;
         let previous = self.playing.take().map(|playing| playing.job);
-        match self.speech.submit_with_language(spoken, forced, previous) {
+        match self
+            .speech
+            .submit_with_language(spoken, forced, previous, cue)
+        {
             Ok(job) => {
                 self.playing = Some(Playing {
                     job,
@@ -535,9 +536,9 @@ impl App {
         }
     }
 
-    fn poll(&mut self) {
+    fn poll(&mut self, visible: bool) {
         self.config_tick = self.config_tick.wrapping_add(1);
-        if self.config_tick & 15 == 0 {
+        if self.config_tick & 15 == 0 || (visible && self.translator.has_queued()) {
             self.reload_config_if_changed();
         }
         if let Some(job) = &self.typing_job {
@@ -554,7 +555,7 @@ impl App {
             }
         }
         self.play_pending_clicks();
-        if self.translator.poll() {
+        if self.translator.poll(visible) {
             self.refresh();
         }
         if self.updates.poll() {
@@ -654,7 +655,6 @@ extern "C" fn mikra_key(state: *const c_void, code: u32, mods: u32) -> c_int {
             2 => state.accept(),
             3 => state.submit(),
             4 => {
-                state.translator.cancel_queued();
                 state.cancel_typing_clicks();
                 unsafe { ui_hide() };
             }
@@ -672,8 +672,8 @@ extern "C" fn mikra_key(state: *const c_void, code: u32, mods: u32) -> c_int {
 }
 
 #[no_mangle]
-extern "C" fn mikra_tick(state: *const c_void) {
-    with_app(state, App::poll);
+extern "C" fn mikra_tick(state: *const c_void, visible: c_int) {
+    with_app(state, |app| app.poll(visible != 0));
 }
 
 const USAGE: &str = if cfg!(target_os = "linux") {
@@ -1094,7 +1094,7 @@ mod tests {
         mikra_ready(std::ptr::null_mut());
         mikra_change(std::ptr::null_mut(), std::ptr::null(), 0);
         assert_eq!(mikra_key(std::ptr::null_mut(), 0xff1b, 0), 0);
-        mikra_tick(std::ptr::null_mut());
+        mikra_tick(std::ptr::null_mut(), 0);
 
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -1141,7 +1141,7 @@ mod tests {
         let sample = CString::new("привет").unwrap();
         mikra_change(raw, sample.as_ptr(), sample.as_bytes().len());
         assert_eq!(mikra_key(raw, 0xff1b, 0), 0);
-        mikra_tick(raw);
+        mikra_tick(raw, 1);
         drop(active);
         assert!(app.borrow().text.is_empty());
         let _ = fs::remove_dir_all(&dir);

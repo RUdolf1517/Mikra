@@ -462,7 +462,7 @@ static gboolean key_pressed(GtkEventControllerKey *controller, guint key, guint 
 
 static gboolean tick(gpointer data) {
     (void)data;
-    mikra_tick(app_state);
+    mikra_tick(app_state, window && gtk_widget_get_visible(GTK_WIDGET(window)));
     return G_SOURCE_CONTINUE;
 }
 

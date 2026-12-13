@@ -17,6 +17,6 @@ void ui_quit(void);
 void mikra_ready(void *state);
 void mikra_change(void *state, const char *text, size_t caret);
 int mikra_key(void *state, unsigned key, unsigned modifiers);
-void mikra_tick(void *state);
+void mikra_tick(void *state, int visible);
 
 #endif

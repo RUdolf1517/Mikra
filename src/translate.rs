@@ -553,7 +553,11 @@ impl Session {
         Lookup::Pending
     }
 
-    pub fn poll(&mut self) -> bool {
+    pub fn has_queued(&self) -> bool {
+        self.queued.is_some()
+    }
+
+    pub fn poll(&mut self, visible: bool) -> bool {
         let mut changed = false;
         if let Some(inflight) = &self.inflight {
             let result = match inflight.rx.try_recv() {
@@ -577,7 +581,7 @@ impl Session {
                 changed = true;
             }
         }
-        if self.inflight.is_none() {
+        if visible && self.inflight.is_none() {
             if let Some(queued) = &self.queued {
                 if Instant::now() >= queued.due {
                     let next = self.queued.take().unwrap();
@@ -715,8 +719,11 @@ mod tests {
     fn cancelled_and_disconnected_requests_do_not_block_retries() {
         let mut session = Session::new();
         session.request_now(Language::En, "Привет");
+        assert!(!session.poll(false));
+        assert!(session.has_queued());
+        assert!(session.inflight.is_none());
         session.cancel_queued();
-        assert!(!session.poll());
+        assert!(!session.poll(true));
         assert!(session.inflight.is_none());
         let (tx, rx) = mpsc::channel();
         drop(tx);
@@ -725,7 +732,7 @@ mod tests {
             source: "Привет".into(),
             rx,
         });
-        assert!(session.poll());
+        assert!(session.poll(true));
         assert!(matches!(
             session.lookup(Language::En, "Привет"),
             Lookup::Failed(_)

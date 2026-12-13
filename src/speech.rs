@@ -290,7 +290,7 @@ impl Speech {
 
     #[cfg(test)]
     pub fn submit(&self, text: String, previous: Option<Job>) -> Result<Job, String> {
-        self.submit_with_language(text, None, previous)
+        self.submit_with_language(text, None, previous, None)
     }
 
     pub fn submit_with_language(
@@ -298,6 +298,7 @@ impl Speech {
         text: String,
         forced: Option<Language>,
         previous: Option<Job>,
+        cue: Option<Job>,
     ) -> Result<Job, String> {
         let speech = self.clone();
         let cancel = Arc::new(AtomicBool::new(false));
@@ -306,6 +307,10 @@ impl Speech {
         thread::Builder::new()
             .name("mikra-speech".into())
             .spawn(move || {
+                // Never wait for PipeWire or Core Audio on the UI thread.
+                if let Some(cue) = cue {
+                    cue.cancel_and_wait();
+                }
                 if let Some(previous) = previous {
                     // Reap the previous process(es) before starting another utterance.
                     previous.cancel_and_wait();
