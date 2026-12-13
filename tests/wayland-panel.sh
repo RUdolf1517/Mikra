@@ -8,12 +8,12 @@ export WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1
 export GDK_BACKEND=wayland GSK_RENDERER=cairo GTK_A11Y=none G_DEBUG=fatal-criticals
 mkdir -m 700 -p "$XDG_RUNTIME_DIR"
 cd "$XDG_RUNTIME_DIR"
-echo 'output * resolution 1024x768' > sway.conf
+printf "xwayland disable\noutput * resolution 1024x768\n" > sway.conf
 sway -c "$PWD/sway.conf" >sway.log 2>&1 &
 compositor=$!
 cleanup() {
   result=$?
-  if ((result)); then cat sway.log; fi
+  if ((result)); then cat sway.log; grep -E "wl_keyboard|keyboard_interactivity|critical|CRITICAL|ERROR" panel.log | tail -80; fi
   if [[ -n ${app:-} ]]; then kill "$app" 2>/dev/null || true; fi
   kill "$compositor" 2>/dev/null || true
 }
@@ -28,7 +28,7 @@ done
 binary="$GITHUB_WORKSPACE/target/release/mikra"
 capture() { sleep .4; grim -t ppm "$1.ppm"; }
 capture empty
-"$binary" &
+WAYLAND_DEBUG=client "$binary" 2>panel.log &
 app=$!
 for _ in {1..40}; do
   kill -0 "$app"
@@ -36,17 +36,17 @@ for _ in {1..40}; do
   if ! cmp -s empty.ppm panel.ppm; then break; fi
 done
 if cmp -s empty.ppm panel.ppm; then echo 'Panel did not open'; exit 1; fi
-wtype 'при'
+wtype -s 300 'при'
 capture prefix
-wtype -k Down -k Tab
+wtype -s 300 -k Down -s 100 -k Tab
 capture accepted
 if cmp -s prefix.ppm accepted.ppm; then echo 'Completion did not change panel'; exit 1; fi
-wtype -k Escape
+wtype -s 300 -k Escape -s 200
 capture hidden
 cmp empty.ppm hidden.ppm
 "$binary" toggle
 capture reopened
 if cmp -s hidden.ppm reopened.ppm; then echo 'Could not reopen panel'; exit 1; fi
-wtype -M ctrl -k q -m ctrl
+wtype -s 300 -M ctrl -s 100 -k q -m ctrl -s 200
 wait "$app"
 unset app

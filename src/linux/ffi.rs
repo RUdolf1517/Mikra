@@ -6,109 +6,113 @@ pub const NIL: Ptr = std::ptr::null_mut();
 pub const NONE: Str = std::ptr::null();
 pub type Signal = unsafe extern "C" fn(Ptr, Str, Str, Str, Str, Ptr, Ptr);
 extern "C" {
-    pub fn gtk_application_new(arg0: Str, arg1: u32) -> Ptr;
-    pub fn gtk_application_window_new(arg0: Ptr) -> Ptr;
-    pub fn gtk_window_set_default_size(arg0: Ptr, arg1: i32, arg2: i32);
-    pub fn gtk_window_set_focus(arg0: Ptr, arg1: Ptr);
-    pub fn gtk_window_set_decorated(arg0: Ptr, arg1: i32);
-    pub fn gtk_window_set_title(arg0: Ptr, arg1: Str);
-    pub fn gtk_window_present(arg0: Ptr);
-    pub fn gtk_window_set_child(arg0: Ptr, arg1: Ptr);
-    pub fn gtk_layer_init_for_window(arg0: Ptr);
+    pub fn gtk_application_new(application_id: Str, flags: u32) -> Ptr;
+    pub fn gtk_application_window_new(application: Ptr) -> Ptr;
+    pub fn gtk_window_set_default_size(window: Ptr, width: i32, height: i32);
+    pub fn gtk_window_set_focus(window: Ptr, focus: Ptr);
+    pub fn gtk_window_set_decorated(window: Ptr, decorated: i32);
+    pub fn gtk_window_set_title(window: Ptr, title: Str);
+    pub fn gtk_window_present(window: Ptr);
+    pub fn gtk_window_set_child(window: Ptr, child: Ptr);
+    pub fn gtk_layer_init_for_window(window: Ptr);
     pub fn gtk_layer_is_supported() -> i32;
-    pub fn gtk_layer_set_namespace(arg0: Ptr, arg1: Str);
-    pub fn gtk_layer_set_layer(arg0: Ptr, arg1: i32);
-    pub fn gtk_layer_set_exclusive_zone(arg0: Ptr, arg1: i32);
-    pub fn gtk_layer_set_keyboard_mode(arg0: Ptr, arg1: i32);
+    pub fn gtk_layer_set_namespace(window: Ptr, namespace: Str);
+    pub fn gtk_layer_set_layer(window: Ptr, layer: i32);
+    pub fn gtk_layer_set_exclusive_zone(window: Ptr, zone: i32);
+    pub fn gtk_layer_set_keyboard_mode(window: Ptr, mode: i32);
     pub fn gtk_css_provider_new() -> Ptr;
-    pub fn gtk_css_provider_load_from_string(arg0: Ptr, arg1: Str);
-    pub fn gtk_style_context_add_provider_for_display(arg0: Ptr, arg1: Ptr, arg2: u32);
-    pub fn gtk_widget_get_display(arg0: Ptr) -> Ptr;
-    pub fn gtk_widget_add_css_class(arg0: Ptr, arg1: Str);
-    pub fn gtk_widget_remove_css_class(arg0: Ptr, arg1: Str);
-    pub fn gtk_widget_set_visible(arg0: Ptr, arg1: i32);
-    pub fn gtk_widget_get_visible(arg0: Ptr) -> i32;
-    pub fn gtk_widget_grab_focus(arg0: Ptr) -> i32;
-    pub fn gtk_widget_set_margin_top(arg0: Ptr, arg1: i32);
-    pub fn gtk_widget_set_margin_bottom(arg0: Ptr, arg1: i32);
-    pub fn gtk_widget_set_margin_start(arg0: Ptr, arg1: i32);
-    pub fn gtk_widget_set_margin_end(arg0: Ptr, arg1: i32);
-    pub fn gtk_widget_add_controller(arg0: Ptr, arg1: Ptr);
+    pub fn gtk_css_provider_load_from_string(provider: Ptr, css: Str);
+    pub fn gtk_style_context_add_provider_for_display(display: Ptr, provider: Ptr, priority: u32);
+    pub fn gtk_widget_get_display(widget: Ptr) -> Ptr;
+    pub fn gtk_widget_add_css_class(widget: Ptr, class: Str);
+    pub fn gtk_widget_remove_css_class(widget: Ptr, class: Str);
+    pub fn gtk_widget_set_visible(widget: Ptr, visible: i32);
+    pub fn gtk_widget_get_visible(widget: Ptr) -> i32;
+    pub fn gtk_widget_grab_focus(widget: Ptr) -> i32;
+    pub fn gtk_widget_set_margin_top(widget: Ptr, margin: i32);
+    pub fn gtk_widget_set_margin_bottom(widget: Ptr, margin: i32);
+    pub fn gtk_widget_set_margin_start(widget: Ptr, margin: i32);
+    pub fn gtk_widget_set_margin_end(widget: Ptr, margin: i32);
+    pub fn gtk_widget_add_controller(widget: Ptr, controller: Ptr);
     pub fn gtk_event_controller_key_new() -> Ptr;
-    pub fn gtk_event_controller_set_propagation_phase(arg0: Ptr, arg1: i32);
-    pub fn gtk_box_new(arg0: i32, arg1: i32) -> Ptr;
-    pub fn gtk_box_append(arg0: Ptr, arg1: Ptr);
-    pub fn gtk_label_new(arg0: Str) -> Ptr;
-    pub fn gtk_label_set_text(arg0: Ptr, arg1: Str);
-    pub fn gtk_label_set_xalign(arg0: Ptr, arg1: f32);
-    pub fn gtk_label_set_wrap(arg0: Ptr, arg1: i32);
-    pub fn gtk_label_set_ellipsize(arg0: Ptr, arg1: i32);
+    pub fn gtk_event_controller_set_propagation_phase(controller: Ptr, phase: i32);
+    pub fn gtk_box_new(orientation: i32, spacing: i32) -> Ptr;
+    pub fn gtk_box_append(container: Ptr, child: Ptr);
+    pub fn gtk_label_new(text: Str) -> Ptr;
+    pub fn gtk_label_set_text(label: Ptr, text: Str);
+    pub fn gtk_label_set_xalign(label: Ptr, align: f32);
+    pub fn gtk_label_set_wrap(label: Ptr, wrap: i32);
+    pub fn gtk_label_set_ellipsize(label: Ptr, mode: i32);
     pub fn gtk_entry_new() -> Ptr;
-    pub fn gtk_entry_set_placeholder_text(arg0: Ptr, arg1: Str);
-    pub fn gtk_editable_get_text(arg0: Ptr) -> Str;
-    pub fn gtk_editable_get_position(arg0: Ptr) -> i32;
-    pub fn gtk_editable_set_text(arg0: Ptr, arg1: Str);
-    pub fn gtk_editable_set_position(arg0: Ptr, arg1: i32);
-    pub fn gdk_keyval_to_lower(arg0: u32) -> u32;
-    pub fn gdk_keyval_name(arg0: u32) -> Str;
+    pub fn gtk_entry_set_placeholder_text(entry: Ptr, text: Str);
+    pub fn gtk_editable_get_text(editable: Ptr) -> Str;
+    pub fn gtk_editable_get_position(editable: Ptr) -> i32;
+    pub fn gtk_editable_set_text(editable: Ptr, text: Str);
+    pub fn gtk_editable_set_position(editable: Ptr, position: i32);
+    pub fn gdk_keyval_to_lower(key: u32) -> u32;
+    pub fn gdk_keyval_name(key: u32) -> Str;
     pub fn gdk_display_map_keycode(
-        arg0: Ptr,
-        arg1: u32,
+        display: Ptr,
+        keycode: u32,
         keys: *mut Ptr,
-        arg3: *mut *mut u32,
-        arg4: *mut i32,
+        values: *mut *mut u32,
+        count: *mut i32,
     ) -> i32;
-    pub fn g_application_run(arg0: Ptr, arg1: i32, arg2: Ptr) -> i32;
-    pub fn g_application_hold(arg0: Ptr);
-    pub fn g_application_quit(arg0: Ptr);
-    pub fn g_set_prgname(arg0: Str);
-    pub fn g_timeout_add(arg0: u32, arg1: unsafe extern "C" fn(Ptr) -> i32, arg2: Ptr) -> u32;
-    pub fn g_source_remove(arg0: u32) -> i32;
+    pub fn g_application_run(application: Ptr, argc: i32, argv: Ptr) -> i32;
+    pub fn g_application_hold(application: Ptr);
+    pub fn g_application_quit(application: Ptr);
+    pub fn g_set_prgname(name: Str);
+    pub fn g_timeout_add(
+        interval_ms: u32,
+        callback: unsafe extern "C" fn(Ptr) -> i32,
+        data: Ptr,
+    ) -> u32;
+    pub fn g_source_remove(source_id: u32) -> i32;
     pub fn g_signal_connect_data(
-        arg0: Ptr,
-        arg1: Str,
-        arg2: *const c_void,
-        arg3: Ptr,
-        arg4: Ptr,
-        arg5: u32,
+        instance: Ptr,
+        signal: Str,
+        callback: *const c_void,
+        data: Ptr,
+        destroy: Ptr,
+        flags: u32,
     ) -> usize;
-    pub fn g_object_unref(arg0: Ptr);
-    pub fn g_free(arg0: Ptr);
-    pub fn g_bus_get_sync(arg0: i32, arg1: Ptr, arg2: Ptr) -> Ptr;
-    pub fn g_dbus_connection_get_unique_name(arg0: Ptr) -> Str;
+    pub fn g_object_unref(object: Ptr);
+    pub fn g_free(memory: Ptr);
+    pub fn g_bus_get_sync(bus_type: i32, cancellable: Ptr, error: Ptr) -> Ptr;
+    pub fn g_dbus_connection_get_unique_name(connection: Ptr) -> Str;
     pub fn g_dbus_connection_call_sync(
-        arg0: Ptr,
-        arg1: Str,
-        arg2: Str,
-        arg3: Str,
-        arg4: Str,
-        arg5: Ptr,
-        arg6: Ptr,
-        arg7: i32,
-        arg8: i32,
-        arg9: Ptr,
-        arg10: Ptr,
+        connection: Ptr,
+        bus_name: Str,
+        path: Str,
+        interface: Str,
+        method: Str,
+        parameters: Ptr,
+        reply_type: Ptr,
+        flags: i32,
+        timeout_ms: i32,
+        cancellable: Ptr,
+        error: Ptr,
     ) -> Ptr;
     pub fn g_dbus_connection_signal_subscribe(
-        arg0: Ptr,
-        arg1: Str,
-        arg2: Str,
-        arg3: Str,
-        arg4: Str,
-        arg5: Str,
-        arg6: i32,
-        arg7: Signal,
-        arg8: Ptr,
-        arg9: Ptr,
+        connection: Ptr,
+        sender: Str,
+        interface: Str,
+        member: Str,
+        path: Str,
+        first_argument: Str,
+        flags: i32,
+        callback: Signal,
+        data: Ptr,
+        destroy: Ptr,
     ) -> u32;
-    pub fn g_dbus_connection_signal_unsubscribe(arg0: Ptr, arg1: u32);
-    pub fn g_variant_parse(arg0: Ptr, arg1: Str, arg2: Str, arg3: Ptr, arg4: Ptr) -> Ptr;
-    pub fn g_variant_n_children(arg0: Ptr) -> usize;
-    pub fn g_variant_get_child_value(arg0: Ptr, arg1: usize) -> Ptr;
-    pub fn g_variant_get_string(arg0: Ptr, arg1: Ptr) -> Str;
-    pub fn g_variant_get_uint32(arg0: Ptr) -> u32;
-    pub fn g_variant_lookup_value(arg0: Ptr, arg1: Str, arg2: Ptr) -> Ptr;
-    pub fn g_variant_is_of_type(arg0: Ptr, arg1: Str) -> i32;
-    pub fn g_variant_is_object_path(arg0: Str) -> i32;
-    pub fn g_variant_unref(arg0: Ptr);
+    pub fn g_dbus_connection_signal_unsubscribe(connection: Ptr, subscription: u32);
+    pub fn g_variant_parse(expected_type: Ptr, text: Str, limit: Str, end: Ptr, error: Ptr) -> Ptr;
+    pub fn g_variant_n_children(value: Ptr) -> usize;
+    pub fn g_variant_get_child_value(value: Ptr, index: usize) -> Ptr;
+    pub fn g_variant_get_string(value: Ptr, length: Ptr) -> Str;
+    pub fn g_variant_get_uint32(value: Ptr) -> u32;
+    pub fn g_variant_lookup_value(dictionary: Ptr, key: Str, expected_type: Ptr) -> Ptr;
+    pub fn g_variant_is_of_type(value: Ptr, expected_type: Str) -> i32;
+    pub fn g_variant_is_object_path(path: Str) -> i32;
+    pub fn g_variant_unref(value: Ptr);
 }
