@@ -1,3 +1,4 @@
+#[cfg(target_os = "linux")]
 use crate::config::Config;
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -25,59 +26,7 @@ impl Status {
 }
 
 #[cfg(target_os = "macos")]
-mod platform {
-    use super::*;
-    use std::ffi::{c_char, c_int, CStr, CString};
-
-    extern "C" {
-        fn monitor_start(device: *const c_char);
-        fn monitor_stop();
-        fn monitor_poll() -> c_int;
-        fn monitor_error() -> *const c_char;
-    }
-
-    pub struct Monitor;
-
-    impl Monitor {
-        pub fn new() -> Self {
-            Self
-        }
-
-        pub fn start(&mut self, config: &Config) -> Status {
-            let device = CString::new(config.device.as_str()).expect("validated device");
-            unsafe { monitor_start(device.as_ptr()) };
-            self.poll().unwrap_or_default()
-        }
-
-        pub fn poll(&mut self) -> Option<Status> {
-            let status = match unsafe { monitor_poll() } {
-                0 => Status::Off,
-                1 => Status::Starting,
-                2 => Status::On,
-                _ => {
-                    let error = unsafe { monitor_error() };
-                    let error = if error.is_null() {
-                        "The microphone monitor failed.".into()
-                    } else {
-                        unsafe { CStr::from_ptr(error) }
-                            .to_string_lossy()
-                            .into_owned()
-                    };
-                    Status::Failed(error)
-                }
-            };
-            Some(status)
-        }
-
-        pub fn stop(&mut self) {
-            unsafe { monitor_stop() };
-        }
-
-        pub fn shutdown(&mut self) {
-            self.stop();
-        }
-    }
-}
+pub use crate::macos::audio::Monitor;
 
 #[cfg(target_os = "linux")]
 mod platform {
@@ -311,6 +260,7 @@ mod platform {
     }
 }
 
+#[cfg(target_os = "linux")]
 pub use platform::Monitor;
 
 #[cfg(all(test, target_os = "linux"))]

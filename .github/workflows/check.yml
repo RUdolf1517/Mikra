@@ -19,7 +19,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends libgtk-4-dev libgtk4-layer-shell-dev \
-            espeak-ng pipewire-bin pipewire-pulse pulseaudio-utils wireplumber dbus-daemon
+            espeak-ng pipewire-bin pipewire-pulse pulseaudio-utils wireplumber dbus-daemon sway grim wtype
       - name: Test Fedora updater offline
         if: runner.os == 'Linux'
         run: bash tests/fedora-update.sh
@@ -31,6 +31,21 @@ jobs:
         run: |
           bytes=$(wc -c < target/release/mikra)
           echo "Mikra release binary — $bytes bytes" | tee -a "$GITHUB_STEP_SUMMARY"
+          test "$bytes" -le 1048576
+      - name: Exercise Wayland panel and keyboard navigation
+        if: runner.os == 'Linux'
+        run: timeout 60 dbus-run-session -- bash tests/wayland-panel.sh
+      - name: Launch AppKit and register the global shortcut
+        if: runner.os == 'macOS'
+        run: |
+          python3 - <<'PYTHON'
+          import subprocess, time
+          with subprocess.Popen(["target/release/mikra"]) as app:
+              time.sleep(4)
+              if app.poll() is not None:
+                  raise SystemExit(f"Panel exited on startup with status {app.returncode}")
+              app.terminate()
+          PYTHON
       - name: Record virtual microphone and monitor output
         if: runner.os == 'Linux'
         run: |

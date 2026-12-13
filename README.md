@@ -198,3 +198,17 @@ For a size check, run `wc -c < target/release/mikra`. Installed speech engines, 
 
 
 **Additional languages.** Run `mikra languages` to list available packs. Install or refresh German, Spanish, French, or Hebrew with `mikra languages install he` (or `de`, `es`, `fr`). With the default `language = auto`, Mikra automatically detects Russian, English, and Hebrew by script (on macOS, install Apple's Hebrew voice with `mikra voices install Carmit`; on Fedora, `eSpeak NG` speaks `he` out of the box, or set `voice_he` to a custom Piper `.onnx` model). For dedicated single-language mode, set `language = he` (or `de`, `es`, `fr`) in `config.conf`. Set `dictionary` or `dictionary_he` to use your own UTF-8 word list and `voice` or `voice_he` to pick an installed voice. Use `mikra languages remove he` to remove a downloaded list. The lists are adapted from [FrequencyWords](https://github.com/hermitdave/FrequencyWords/tree/525f9b560de45753a5ea01069454e72e9aa541c6/content/2018) under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/), shortened to 2,500 entries with counts removed. Installed dictionaries and voices work offline.
+
+### Native integration
+
+Mikra builds its panel, shortcut handlers and audio bridge entirely from Rust.
+The system ABI declarations live in `src/linux/ffi.rs` and `src/macos/`.
+Linux links GTK4 Layer Shell before GTK4 and uses GIO for KDE and portal shortcuts.
+Apple Silicon builds link AppKit, Carbon and Core Audio through the system SDK.
+The plist in `native/` supplies the microphone permission description.
+
+Run `cargo test --locked` for the portable checks. CI also starts the macOS
+application, drives the Linux panel under an isolated Wayland compositor and
+records the PipeWire microphone and monitor. To check a Mac with BlackHole
+installed, select headphones as the system output and run
+`cargo test --locked cached_audio_replays_and_cancels -- --ignored`.

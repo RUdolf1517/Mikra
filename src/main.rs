@@ -25,24 +25,14 @@ use std::{
 };
 use suggest::{Dictionary, Suggestion};
 
-extern "C" {
-    fn ui_run(
-        state: *mut c_void,
-        width: u32,
-        rows: u32,
-        hotkey: u32,
-        modifiers: u32,
-        background: c_int,
-    ) -> c_int;
-    fn ui_hotkey(hotkey: u32, modifiers: u32) -> c_int;
-    fn ui_rows(items: *const *const c_char, count: usize, selected: usize);
-    fn ui_status(text: *const c_char);
-    fn ui_hint(text: *const c_char);
-    fn ui_set_text(text: *const c_char, caret: usize);
-    fn ui_show();
-    fn ui_hide();
-    fn ui_quit();
-}
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+use linux::*;
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+use macos::*;
 
 const MAX_BYTES: usize = 16384;
 
@@ -609,8 +599,7 @@ fn with_app<R>(state: *const c_void, f: impl FnOnce(&mut App) -> R) -> Option<R>
     Some(f(&mut guard))
 }
 
-#[no_mangle]
-extern "C" fn mikra_ready(state: *const c_void) {
+fn mikra_ready(state: *const c_void) {
     with_app(state, |state| {
         #[cfg(target_os = "linux")]
         state.register_hotkey();
@@ -623,8 +612,7 @@ extern "C" fn mikra_ready(state: *const c_void) {
     });
 }
 
-#[no_mangle]
-extern "C" fn mikra_change(state: *const c_void, text: *const c_char, caret: usize) {
+fn mikra_change(state: *const c_void, text: *const c_char, caret: usize) {
     if text.is_null() {
         return;
     }
@@ -636,8 +624,7 @@ extern "C" fn mikra_change(state: *const c_void, text: *const c_char, caret: usi
     });
 }
 
-#[no_mangle]
-extern "C" fn mikra_key(state: *const c_void, code: u32, mods: u32) -> c_int {
+fn mikra_key(state: *const c_void, code: u32, mods: u32) -> c_int {
     with_app(state, |state| {
         let key = Key { code, mods };
         let Some(action) = state.config.keys.iter().position(|&binding| binding == key) else {
@@ -671,8 +658,7 @@ extern "C" fn mikra_key(state: *const c_void, code: u32, mods: u32) -> c_int {
     .unwrap_or(0)
 }
 
-#[no_mangle]
-extern "C" fn mikra_tick(state: *const c_void, visible: c_int) {
+fn mikra_tick(state: *const c_void, visible: c_int) {
     with_app(state, |app| app.poll(visible != 0));
 }
 

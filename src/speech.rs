@@ -17,7 +17,7 @@ use std::{
 #[cfg(target_os = "linux")]
 use crate::{cache::MAX_ENTRY_BYTES, voices};
 #[cfg(target_os = "macos")]
-use std::ffi::{c_char, c_int, c_void, CString};
+use std::ffi::CString;
 #[cfg(target_os = "linux")]
 use std::{
     env,
@@ -516,45 +516,9 @@ fn select_macos_voice<'list>(
 }
 
 #[cfg(target_os = "macos")]
-extern "C" {
-    fn mikra_speech_output(name: *const c_char) -> u32;
-    fn mikra_synthesize_file(
-        voice: *const c_char,
-        rate: f32,
-        text: *const c_char,
-        output_path: *const c_char,
-        cancelled: extern "C" fn(*const c_void) -> bool,
-        context: *const c_void,
-    ) -> c_int;
-    fn mikra_play_file(
-        device: u32,
-        path: *const c_char,
-        cancelled: extern "C" fn(*const c_void) -> bool,
-        context: *const c_void,
-    ) -> c_int;
-    fn mikra_play_pcm(
-        device: u32,
-        sample_rate: u32,
-        samples: *const i16,
-        frame_count: usize,
-        cancelled: extern "C" fn(*const c_void) -> bool,
-        context: *const c_void,
-    ) -> c_int;
-    fn mikra_speak_words(
-        device: u32,
-        voice: *const c_char,
-        rate: f32,
-        words: *const *const c_char,
-        count: usize,
-        cancelled: extern "C" fn(*const c_void) -> bool,
-        context: *const c_void,
-    ) -> c_int;
-}
-
-#[cfg(target_os = "macos")]
-extern "C" fn macos_cancelled(context: *const c_void) -> bool {
-    unsafe { &*context.cast::<AtomicBool>() }.load(Ordering::Relaxed)
-}
+use crate::macos::audio::{
+    mikra_play_file, mikra_play_pcm, mikra_speak_words, mikra_speech_output, mikra_synthesize_file,
+};
 
 #[cfg(target_os = "macos")]
 impl Speech {
@@ -643,8 +607,7 @@ impl Speech {
                 self.rate.parse().expect("validated rate"),
                 c_text.as_ptr(),
                 c_out.as_ptr(),
-                macos_cancelled,
-                std::ptr::from_ref(cancel).cast(),
+                cancel,
             )
         };
         if status != 0 {
@@ -697,14 +660,7 @@ impl Speech {
             if let Some(hit) = self.cache.lookup(dest) {
                 if let Some(hit_str) = hit.to_str() {
                     if let Ok(c_path) = CString::new(hit_str) {
-                        let status = unsafe {
-                            mikra_play_file(
-                                device,
-                                c_path.as_ptr(),
-                                macos_cancelled,
-                                std::ptr::from_ref(cancel).cast(),
-                            )
-                        };
+                        let status = unsafe { mikra_play_file(device, c_path.as_ptr(), cancel) };
                         match status {
                             0 => return Ok(()),
                             1 => return Err("Speech cancelled".into()),
@@ -726,16 +682,14 @@ impl Speech {
                 CString::new(word.replace("[[", "[ [")).map_err(|error| error.to_string())
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let pointers: Vec<_> = words.iter().map(|word| word.as_ptr()).collect();
+
         let status = unsafe {
             mikra_speak_words(
                 device,
                 voice.as_ptr(),
                 self.rate.parse().expect("validated rate"),
-                pointers.as_ptr(),
-                pointers.len(),
-                macos_cancelled,
-                std::ptr::from_ref(cancel).cast(),
+                &words,
+                cancel,
             )
         };
         match status {
@@ -753,16 +707,7 @@ impl Speech {
     fn play_typing_cue(&self, count: usize, cancel: &AtomicBool) -> Result<(), String> {
         let device = self.output_id()?;
         let samples = typing_cue_samples().repeat(count);
-        let status = unsafe {
-            mikra_play_pcm(
-                device,
-                TYPING_CUE_RATE,
-                samples.as_ptr(),
-                samples.len(),
-                macos_cancelled,
-                std::ptr::from_ref(cancel).cast(),
-            )
-        };
+        let status = unsafe { mikra_play_pcm(device, TYPING_CUE_RATE, &samples, cancel) };
         match status {
             0 => Ok(()),
             1 => Err("Speech cancelled".into()),
@@ -1729,14 +1674,7 @@ mod tests {
         let device = unsafe { mikra_speech_output(c"BlackHole 2ch".as_ptr()) };
         assert_ne!(device, 0);
         let cancel = AtomicBool::new(false);
-        let play = || unsafe {
-            mikra_play_file(
-                device,
-                c_path.as_ptr(),
-                macos_cancelled,
-                std::ptr::from_ref(&cancel).cast(),
-            )
-        };
+        let play = || unsafe { mikra_play_file(device, c_path.as_ptr(), &cancel) };
 
         assert_eq!(play(), 0);
         thread::scope(|scope| {
