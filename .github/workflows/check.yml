@@ -20,6 +20,9 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends libgtk-4-dev libgtk4-layer-shell-dev \
             espeak-ng pipewire-bin pipewire-pulse pulseaudio-utils wireplumber dbus-daemon
+      - name: Test Fedora updater offline
+        if: runner.os == 'Linux'
+        run: bash tests/fedora-update.sh
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
