@@ -54,7 +54,7 @@ extern "C" {
     pub fn gdk_display_map_keycode(
         arg0: Ptr,
         arg1: u32,
-        arg2: Ptr,
+        keys: *mut Ptr,
         arg3: *mut *mut u32,
         arg4: *mut i32,
     ) -> i32;

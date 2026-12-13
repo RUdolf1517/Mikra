@@ -172,16 +172,18 @@ unsafe extern "C" fn pressed(_: Ptr, key: u32, code: u32, flags: u32, _: Ptr) ->
         if mods & 14 == 0 {
             return 0;
         }
+        let mut keys = NIL;
         let mut values = std::ptr::null_mut();
         let mut n = 0;
         let display = gtk_widget_get_display(p.window.get());
-        if gdk_display_map_keycode(display, code, NIL, &mut values, &mut n) == 0 {
+        if gdk_display_map_keycode(display, code, &mut keys, &mut values, &mut n) == 0 {
             return 0;
         }
         let handled = (0..n).any(|i| {
             let v = gdk_keyval_to_lower(*values.add(i as usize));
             (33..=126).contains(&v) && dispatch(v)
         });
+        g_free(keys);
         g_free(values.cast());
         handled.into()
     })
