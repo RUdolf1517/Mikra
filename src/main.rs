@@ -1,6 +1,7 @@
 mod cache;
 mod config;
 mod languages;
+mod layout;
 mod monitor;
 mod speech;
 mod suggest;
@@ -109,8 +110,8 @@ fn input_inserts_text(old: &str, new: &str) -> bool {
 impl App {
     fn update_hint(&self) {
         let hint = CString::new(format!(
-            "{} settings · {} monitor",
-            self.config.keys[7], self.config.keys[6]
+            "{} settings · {} monitor · {}/{} layout (word/line)",
+            self.config.keys[7], self.config.keys[6], self.config.keys[8], self.config.keys[9]
         ))
         .unwrap();
         unsafe { ui_hint(hint.as_ptr()) };
@@ -410,6 +411,24 @@ impl App {
         }
     }
 
+    fn switch_layout(&mut self, whole: bool) {
+        if let Some((text, caret)) =
+            layout::switch(&self.text, self.caret, whole, self.config.layout_pair)
+        {
+            if text.len() > MAX_BYTES {
+                self.notice("Changing the layout would exceed 16 KiB.");
+                return;
+            }
+            self.text = text;
+            self.caret = caret;
+            self.revision = self.revision.wrapping_add(1);
+            self.selected = 0;
+            self.notice.clear();
+            self.set_field();
+            self.refresh();
+        }
+    }
+
     fn accept(&mut self) {
         let Some(suggestion) = self.suggestions.get(self.selected) else {
             return;
@@ -640,6 +659,7 @@ fn mikra_key(state: *const c_void, code: u32, mods: u32) -> c_int {
                 }
             }
             2 => state.accept(),
+            8 | 9 => state.switch_layout(action == 9),
             3 => state.submit(),
             4 => {
                 state.cancel_typing_clicks();
@@ -663,9 +683,9 @@ fn mikra_tick(state: *const c_void, visible: c_int) {
 }
 
 const USAGE: &str = if cfg!(target_os = "linux") {
-    "Usage: mikra [check | toggle | updates [open|later|skip] | languages | voices | cache | translate | typing | settings] [-i] [-h] [-V] [--check-deps]"
+    "Usage: mikra [check | toggle | updates [install|open|later|skip] | languages | voices | cache | translate | typing | settings] [-i] [-h] [-V] [--check-deps]"
 } else {
-    "Usage: mikra [check | updates [open|later|skip] | languages | voices | cache | translate | typing | settings] [-i] [-h] [-V] [--check-deps]"
+    "Usage: mikra [check | updates [install|open|later|skip] | languages | voices | cache | translate | typing | settings] [-i] [-h] [-V] [--check-deps]"
 };
 
 fn usage() -> Result<(), String> {
@@ -912,7 +932,7 @@ fn help() {
     println!("  check                            Validate paths, voices and the audio target");
     #[cfg(target_os = "linux")]
     println!("  toggle                           Show or hide the panel");
-    println!("  updates [open|later|skip]       Check or manage release updates");
+    println!("  updates [install|open|later|skip] Check or manage release updates");
     println!("  languages [install|remove CODE]  Manage extra language packs (de, es, fr, he)");
     println!("  voices [list|install NAME...]    List or install speech voices");
     println!("  cache [status|clear|warm]        Inspect, clear or warm the speech cache");

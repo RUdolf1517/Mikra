@@ -64,8 +64,10 @@ mikra
 
 ### Update
 
-On **Fedora x86_64**, run these commands from the repository root or a release
-directory containing the updater scripts (v0.5.0 archives do not include them).
+Run `mikra updates install` on **Fedora x86_64** to install the latest stable
+release in `~/.local/bin`. On **macOS** the command prints the Homebrew commands.
+Older versions without this subcommand can use the following commands from
+the repository root or a Fedora release containing the updater scripts.
 
 ```sh
 bash packaging/fedora-update.sh
@@ -73,8 +75,10 @@ bash packaging/fedora-update.sh
 ```
 
 The updater verifies the release SHA256SUMS and executable version before
-replacing the user binary. It preserves existing configuration, dictionaries,
-voices and PipeWire files. Use `--voices` to install default voices too.
+replacing the user binary. It refreshes unmodified English and Russian dictionaries
+and preserves custom dictionaries, phrases, configuration, voices and PipeWire files.
+Each file is replaced by a same-filesystem rename. If a replacement fails,
+the updater restores earlier files before exiting. Use `--voices` to install default voices too.
 Quit Mikra with Ctrl+Q and launch it again to use the new binary.
 If the updater created the PipeWire configuration, restart PipeWire before
 checking audio. This interrupts active audio sessions.
@@ -133,7 +137,7 @@ Mikra ships a single binary with a standard command line. Flags come first, then
 mikra                                   # run the panel
 mikra check                             # validate paths, voices and the audio target
 mikra toggle                            # show or hide the panel (Fedora global shortcut)
-mikra updates [open | later | skip]     # check or manage release updates
+mikra updates [install | open | later | skip]     # check or manage release updates
 mikra languages [install | remove CODE]  # manage extra language packs (de, es, fr, he)
 mikra voices [list | install NAME...]    # list or install speech voices
 mikra cache [status | clear | warm]      # inspect, clear or warm the speech cache
@@ -159,11 +163,22 @@ Run `~/.local/bin/mikra check` to validate the paths, voices, and audio target. 
 | Escape | Hide and keep the draft |
 | Ctrl+Q | Exit Mikra |
 | F3 | Toggle virtual microphone monitoring |
+| F4 | Convert the word at the caret or the previous word |
+| F5 | Convert the entire draft, keeping its language prefix |
 | Cmd+, (macOS) / Ctrl+, (Fedora) | Open settings (the configuration file) |
 
 Mikra speaks words one at a time in their original order. The panel closes when speech starts. A new submission interrupts the previous one. An audio error reopens the panel and preserves the draft.
 
 On Mac keyboards with media keys, use `Fn+F3` to toggle monitoring.
+
+**Keyboard layout.** When a word has no direct dictionary match, Mikra
+tries the other physical layouts locally. Type `ghbdtn` and press Tab to
+accept `привет`. Install `mikra languages install he` for Hebrew suggestions.
+Set `layout_word`, `layout_line` and `layout_pair` in `config.conf` to change
+the keys or choose `ru-en` (default), `ru-he` or `en-he`. Manual conversion
+works without dictionaries. It leaves the system keyboard unchanged.
+For example, F5 converts `>ru Ghbdtn, vbh!` to `>ru Привет, мир!`.
+On a Mac you may need Fn with the function keys.
 
 Mikra displays three suggestions by default. Set `suggestions` to a number from 3 to 9 in the config. Prefix matches take priority, followed by close matches for a single typo. Mikra fills any remaining slots with punctuation variants of the draft or ready-to-use phrases.
 
@@ -212,3 +227,11 @@ application, drives the Linux panel under an isolated Wayland compositor and
 records the PipeWire microphone and monitor. To check a Mac with BlackHole
 installed, select headphones as the system output and run
 `cargo test --locked cached_audio_replays_and_cancels -- --ignored`.
+
+### Homebrew release automation
+
+Set the Mikra Actions secret `HOMEBREW_TAP_TOKEN` to a fine-grained token
+with Contents read/write access to `RUdolf1517/homebrew-mikra`. After the
+release job uploads checksums it verifies the macOS archive and updates the
+URL, version and SHA-256 in `Formula/mikra.rb`. Without the secret the job
+skips this step. Rerunning an older release cannot downgrade the formula.

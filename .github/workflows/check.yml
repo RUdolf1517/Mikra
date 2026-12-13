@@ -23,6 +23,7 @@ jobs:
       - name: Test Fedora updater offline
         if: runner.os == 'Linux'
         run: bash tests/fedora-update.sh
+      - run: python3 -B tests/homebrew.py
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked

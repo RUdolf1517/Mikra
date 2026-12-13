@@ -142,7 +142,8 @@ pub struct Phrase {
 
 pub struct Config {
     pub hotkey: Key,
-    pub keys: [Key; 8],
+    pub keys: [Key; 10],
+    pub layout_pair: crate::layout::Pair,
     pub monitor_on_start: bool,
     pub typing_sound: bool,
     pub update_interval_hours: u32,
@@ -332,8 +333,11 @@ impl Config {
                 "Ctrl+Q",
                 "F3",
                 SETTINGS_DEFAULT,
+                "F4",
+                "F5",
             ]
             .map(|key| Key::parse(key).unwrap()),
+            layout_pair: [crate::suggest::Script::Ru, crate::suggest::Script::En],
             monitor_on_start: false,
             typing_sound: false,
             update_interval_hours: 0,
@@ -441,6 +445,17 @@ impl Config {
                 "settings" if value.is_empty() => {}
                 "settings" => config.keys[7] = binding()?,
                 "monitor" => config.keys[6] = binding()?,
+                "layout_word" => config.keys[8] = binding()?,
+                "layout_line" => config.keys[9] = binding()?,
+                "layout_pair" => {
+                    use crate::suggest::Script::*;
+                    config.layout_pair = match value {
+                        "ru-en" | "en-ru" => [Ru, En],
+                        "ru-he" | "he-ru" => [Ru, He],
+                        "en-he" | "he-en" => [En, He],
+                        _ => return Err(error("layout_pair must be ru-en, ru-he or en-he")),
+                    };
+                }
                 "monitor_on_start" => {
                     config.monitor_on_start = match value {
                         "true" => true,
@@ -529,8 +544,24 @@ impl Config {
         if config.keys[7] == config.keys[6] {
             config.keys[7] = Key::parse(SETTINGS_DEFAULT).unwrap();
         }
+        // Do not reject an existing config that already uses F4 or F5.
+        for (i, name) in [(8, "layout_word"), (9, "layout_line")] {
+            if !seen.contains(name)
+                && (config.keys[..i].contains(&config.keys[i])
+                    || config.hotkey == config.keys[i]
+                    || (i == 8 && seen.contains("layout_line") && config.keys[8] == config.keys[9]))
+            {
+                config.keys[i] = (1..=12)
+                    .map(|n| Key {
+                        code: 0xffbd + n,
+                        mods: CTRL | SHIFT,
+                    })
+                    .find(|k| !config.keys.contains(k) && *k != config.hotkey)
+                    .unwrap();
+            }
+        }
         for (index, key) in config.keys.iter().enumerate() {
-            if (cfg!(target_os = "macos") && *key == config.hotkey)
+            if ((cfg!(target_os = "macos") || index >= 8) && *key == config.hotkey)
                 || config.keys[..index].contains(key)
             {
                 return Err(format!(
@@ -581,6 +612,18 @@ mod tests {
             data: "/share/mikra".into(),
             cache: "/cache/mikra".into(),
         };
+        let old = Config::parse(&paths, "monitor = F4\nquit = F5").unwrap();
+        assert_ne!(old.keys[6], old.keys[8]);
+        assert_ne!(old.keys[5], old.keys[9]);
+        let layout = Config::parse(
+            &paths,
+            "layout_word = Alt+V\nlayout_line = F9\nlayout_pair = en-he",
+        )
+        .unwrap();
+        assert_eq!(layout.keys[8], Key::parse("Alt+V").unwrap());
+        assert_eq!(layout.keys[9], Key::parse("F9").unwrap());
+        assert!(Config::parse(&paths, "layout_word = F3").is_err());
+        assert!(Config::parse(&paths, "layout_pair = unknown").is_err());
         let config = Config::parse(
             &paths,
             "phrases = custom.txt\naccept = Alt+1\nsettings = F3\nrobotic = true\ntranslate = true\ncache_mb = 32\ncache_warmup = true\ntyping_sound = true\ntyping_interval_secs = 5",

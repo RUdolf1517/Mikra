@@ -21,7 +21,7 @@ pub struct Suggestion {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Script {
+pub enum Script {
     Ru,
     En,
     He,
@@ -55,7 +55,7 @@ pub fn is_hebrew(character: char) -> bool {
     matches!(character, '\u{0590}'..='\u{05ff}' | '\u{fb1d}'..='\u{fb4f}')
 }
 
-fn script_of(text: &str) -> Script {
+pub fn script_of(text: &str) -> Script {
     if text.chars().any(is_hebrew) {
         Script::He
     } else if text.chars().any(is_cyrillic) {
@@ -336,10 +336,28 @@ impl Dictionary {
         let Some((range, typed)) = word_at(text, caret) else {
             return matches;
         };
+        // A punctuation key may be a letter in another layout. Only consume
+        // the wider span if the complete remapped word is in the dictionary.
+        if self.extra.is_none()
+            && range.start > 0
+            && text.as_bytes()[range.start - 1].is_ascii_punctuation()
+        {
+            let extended = crate::layout::word_range(text, caret);
+            if extended.start < range.start && extended.end == caret && extended.len() <= 64 {
+                let before = matches.len();
+                self.layout_match(&text[extended.clone()], extended, &mut matches, limit, true);
+                if matches.len() > before {
+                    return matches;
+                }
+            }
+        }
         let prefix = normalize(typed);
         let current = normalize(&text[range.clone()]);
+        let mut direct = false;
         for entry in self.words(&prefix) {
-            if entry.key.starts_with(&prefix)
+            let starts = entry.key.starts_with(&prefix);
+            direct |= starts;
+            if starts
                 && entry.key != current
                 && !matches
                     .iter()
@@ -354,7 +372,75 @@ impl Dictionary {
                 }
             }
         }
+        if !direct && self.extra.is_none() && matches.len() < limit && typed.len() <= 64 {
+            self.layout_match(typed, range, &mut matches, limit, false);
+        }
         matches
+    }
+
+    fn layout_match(
+        &self,
+        typed: &str,
+        range: Range<usize>,
+        matches: &mut Vec<Suggestion>,
+        limit: usize,
+        exact_only: bool,
+    ) {
+        use crate::layout::{alternatives, convert};
+        let source = script_of(typed);
+        let mut hits = [None, None];
+        for (hit, target) in hits.iter_mut().zip(alternatives(source)) {
+            let words = match target {
+                Script::En => &self.en,
+                Script::Ru => &self.ru,
+                Script::He => &self.he,
+            };
+            if words.is_empty() {
+                continue;
+            }
+            // A bounded stack buffer avoids copying dictionaries or allocating for misses.
+            let mut buf = [0u8; 128];
+            let mut n = 0;
+            for c in typed.chars() {
+                let mapped = convert(c, source, target);
+                let mut key = mapped.to_lowercase().next().unwrap_or(mapped);
+                if key == 'ё' {
+                    key = 'е'
+                }
+                n += key.encode_utf8(&mut buf[n..]).len();
+            }
+            let Ok(key) = std::str::from_utf8(&buf[..n]) else {
+                continue;
+            };
+            for entry in words {
+                if entry.key == key {
+                    *hit = Some((true, entry));
+                    break;
+                }
+                if !exact_only && hit.is_none() && entry.key.starts_with(key) {
+                    *hit = Some((false, entry))
+                }
+            }
+        }
+        for exact in [true, false] {
+            for (is_exact, entry) in hits.iter().flatten() {
+                if *is_exact != exact || matches.iter().any(|item| item.text == entry.text) {
+                    continue;
+                }
+                let text = if typed.chars().all(char::is_uppercase) {
+                    entry.text.to_uppercase()
+                } else {
+                    case_like(&entry.text, typed)
+                };
+                matches.push(Suggestion {
+                    text,
+                    range: range.clone(),
+                });
+                if matches.len() == limit {
+                    return;
+                }
+            }
+        }
     }
 
     fn words(&self, prefix: &str) -> &[Entry] {
@@ -446,6 +532,31 @@ fn push_option(options: &mut Vec<Suggestion>, value: String, text: &str) {
 mod tests {
     use super::*;
 
+    #[test]
+    fn physical_layout_misses_only() {
+        let mut dict = Dictionary {
+            ru: list("приветствие\nпривет\nспасибо", true),
+            en: list("hello", true),
+            he: list("שלום", true),
+            phrases: vec![],
+            extra: None,
+        };
+        for (input, expected) in [
+            ("ghbdtn", "привет"),
+            ("Ghbdtn", "Привет"),
+            ("руддщ", "hello"),
+            ("akuo", "שלום"),
+        ] {
+            assert_eq!(dict.suggest(input, input.len(), 3)[0].text, expected);
+        }
+        let items = dict.suggest("cgfcb,j!", 7, 3);
+        assert_eq!(items[0].range, 0..7);
+        assert_eq!(items[0].text, "спасибо");
+        dict.en = list("ghbdtna", true);
+        assert_eq!(dict.suggest("ghbdtn", 6, 3)[0].text, "ghbdtna");
+        dict.en = list("ghbdtn", true);
+        assert!(dict.suggest("ghbdtn", 6, 3).is_empty());
+    }
     #[test]
     fn ranks_phrases_first_and_deduplicates_words() {
         let dictionary = Dictionary {
