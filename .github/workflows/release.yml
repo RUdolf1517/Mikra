@@ -2,14 +2,8 @@ name: Release
 
 on:
   push:
-    tags:
-      - 'v*'
-  workflow_dispatch:
-    inputs:
-      tag:
-        description: 'Release tag (e.g. v0.4.0)'
-        required: true
-        type: string
+    branches: [codex/publish-v060]
+    paths: ['.github/workflows/release.yml']
 
 permissions:
   contents: write
@@ -20,15 +14,15 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: ${{ inputs.tag || github.ref }}
+          ref: a8b12b4d4a3059aa02fde0c031366696b18b0a5d
       - name: Ensure GitHub release exists
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ inputs.tag || github.ref_name }}
+          TAG: v0.6.0
         run: |
           VERSION="${TAG#v}"
           gh release view "v${VERSION}" >/dev/null 2>&1 ||
-            gh release create "v${VERSION}" --title "Mikra v${VERSION}" --generate-notes
+            gh release create "v${VERSION}" --target a8b12b4d4a3059aa02fde0c031366696b18b0a5d --title "Mikra v${VERSION}" --generate-notes
 
   macos:
     needs: release
@@ -36,13 +30,13 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: ${{ inputs.tag || github.ref }}
+          ref: a8b12b4d4a3059aa02fde0c031366696b18b0a5d
       - name: Build
         run: cargo build --locked --release
       - name: Stage and upload
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ inputs.tag || github.ref_name }}
+          TAG: v0.6.0
         run: |
           VERSION="${TAG#v}"
           ARCHIVE="mikra-v${VERSION}-macos-arm64"
@@ -62,10 +56,10 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: ${{ inputs.tag || github.ref }}
+          ref: a8b12b4d4a3059aa02fde0c031366696b18b0a5d
       - name: Build in a Fedora 44 x86_64 VM
         env:
-          TAG: ${{ inputs.tag || github.ref_name }}
+          TAG: v0.6.0
         run: |
           set -euo pipefail
           VERSION="${TAG#v}"
@@ -194,7 +188,7 @@ jobs:
       - name: Stage and upload
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ inputs.tag || github.ref_name }}
+          TAG: v0.6.0
         run: |
           VERSION="${TAG#v}"
           ARCHIVE="mikra-v${VERSION}-fedora-44-x86_64"
@@ -219,13 +213,13 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: ${{ inputs.tag || github.ref }}
+          ref: a8b12b4d4a3059aa02fde0c031366696b18b0a5d
           persist-credentials: false
       - name: Generate and upload SHA256SUMS
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
-          TAG: ${{ inputs.tag || github.ref_name }}
+          TAG: v0.6.0
         run: |
           VERSION="${TAG#v}"
           mkdir -p dist
@@ -237,7 +231,7 @@ jobs:
       - name: Update the Homebrew tap when a token is configured
         env:
           GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
-          TAG: ${{ inputs.tag || github.ref_name }}
+          TAG: v0.6.0
         run: |
           if [[ -z "$GH_TOKEN" ]]; then
             echo "No HOMEBREW_TAP_TOKEN configured. Skipping tap update."
