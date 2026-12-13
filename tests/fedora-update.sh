@@ -89,3 +89,23 @@ bash packaging/fedora-auto-update.sh enable
 "$bin/mikra-fedora-auto-update" disable
 grep -qx -- '--user enable --now mikra-update.timer' "$HOME/systemctl.log"
 grep -qx -- '--user disable --now mikra-update.timer' "$HOME/systemctl.log"
+bash "$root/update" --help | grep -q -- --check
+if bash "$root/update" --check --voices; then exit 1; fi
+if bash packaging/fedora-auto-update.sh enable extra; then exit 1; fi
+# A read-only check must not need assets, a writable state directory or a lock.
+export XDG_STATE_HOME="$root/read only"
+bash "$root/update" --check | grep -q 'up to date'
+printf '#!/bin/sh\necho mikra 0.5.0\n' >"$bin/mikra"
+bash "$root/update" --check | grep -q '0.6.0 (available)'
+[[ ! -e "$XDG_STATE_HOME" ]]
+mkdir -p "$XDG_STATE_HOME/mikra"
+exec 8>"$XDG_STATE_HOME/mikra/update.lock"
+flock -n 8
+if bash "$root/update" >"$root/log" 2>&1; then exit 1; fi
+grep -q 'already running' "$root/log"
+flock -u 8
+mv "$bin/mikra" "$bin/original"
+ln -s original "$bin/mikra"
+if bash "$root/update" >"$root/log" 2>&1; then exit 1; fi
+grep -q 'symlink' "$root/log"
+[[ -L "$bin/mikra" ]]

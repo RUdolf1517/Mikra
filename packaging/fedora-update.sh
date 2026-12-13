@@ -3,8 +3,14 @@
 set -euo pipefail
 
 fail() { printf 'Mikra: %s\n' "$*" >&2; exit 1; }
-[[ $# -eq 0 || ($# -eq 1 && $1 == --voices) ]] || fail 'Usage: mikra-fedora-update [--voices]'
-install_voices=${1:-}
+usage='Usage: mikra-fedora-update [--check | --voices]'
+if (( $# > 1 )); then fail "$usage"; fi
+mode=${1:-}
+case $mode in
+  -h|--help) printf '%s\n' "$usage" '  --check   Compare versions without installing or writing files.' '  --voices  Install default voices after updating Mikra.'; exit 0 ;;
+  ""|--check|--voices) ;;
+  *) fail "$usage" ;;
+esac
 # shellcheck source=/dev/null
 . /etc/os-release
 [[ ${ID:-} == fedora ]] || fail 'This updater is for Fedora.'
@@ -24,14 +30,16 @@ data=${XDG_DATA_HOME:-$HOME/.local/share}/mikra
 [[ $data == /* ]] || data=$HOME/.local/share/mikra
 state=${XDG_STATE_HOME:-$HOME/.local/state}/mikra
 [[ $state == /* ]] || state=$HOME/.local/state/mikra
-mkdir -p "$state"
-exec 9>"$state/update.lock"
-flock -n 9 || fail 'Another update is already running.'
+if [[ $mode != --check ]]; then
+  mkdir -p "$state"
+  exec 9>>"$state/update.lock"
+  flock -n 9 || fail 'Another update is already running.'
+fi
 
 repo=https://github.com/RUdolf1517/Mikra/releases
 download() {
   curl -q --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
-    --connect-timeout 15 --max-time 180 --retry 2 "$@" || fail 'Download failed. Check the network and GitHub release assets.'
+    --connect-timeout 15 --max-time 180 --retry 2 "$@" || fail "Download failed: ${!#}. Check your connection or retry when the release is complete."
 }
 release=$(download --head --output /dev/null --write-out '%{url_effective}' "$repo/latest")
 [[ $release == "$repo/tag/"* ]] || fail 'GitHub did not return a release tag.'
@@ -39,17 +47,25 @@ tag=${release#"$repo/tag/"}
 [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail 'GitHub did not return a stable version.'
 version=${tag#v}
 
+installed='not installed'
+if [[ -L "$bin/mikra" || -d "$bin/mikra" ]]; then
+  fail "Refusing to replace a symlink or directory at $bin/mikra."
+fi
 if [[ -x "$bin/mikra" ]]; then
   installed=$("$bin/mikra" --version) || fail 'Could not identify the installed Mikra version.'
   installed=${installed#mikra }
   [[ $installed =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail 'Could not identify the installed Mikra version.'
   if [[ $(printf '%s\n' "$installed" "$version" | sort -V | tail -n 1) == "$installed" ]]; then
     printf 'Mikra %s is already up to date.\n' "$installed"
-    if [[ $install_voices == --voices ]]; then "$bin/mikra" voices install; fi
+    if [[ $mode == --voices ]]; then "$bin/mikra" voices install; fi
     exit 0
   fi
 fi
 
+if [[ $mode == --check ]]; then
+  printf 'Mikra: %s → %s (available)\n' "$installed" "$version"
+  exit 0
+fi
 tmp=$(mktemp -d)
 new_binary=
 # Stage next to each destination so rename never crosses filesystems.
@@ -175,4 +191,4 @@ if ((new_pipewire)); then
 fi
 printf 'Installed Mikra %s. A running Mikra will pick up the update on restart.\n' "$version"
 
-if [[ $install_voices == --voices ]]; then "$bin/mikra" voices install; fi
+if [[ $mode == --voices ]]; then "$bin/mikra" voices install; fi

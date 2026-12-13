@@ -1,137 +1,163 @@
 # Mikra
 
-Mikra turns typed text into speech and sends it to a virtual microphone. A global shortcut opens a centered keyboard-driven panel with Russian and English word completions and saved phrases.
+Type a sentence, press **Enter**, and people in your call hear it through a
+virtual microphone. **Ctrl+Alt+Space** opens the panel over your current app.
+Use **Tab** to complete a word or saved phrase, or **F4** to fix a word typed
+in the wrong keyboard layout (`ghbdtn` → `привет`).
+
+Speech synthesis and word suggestions work offline once the voices and
+dictionaries are installed. Online translation is optional and off by default.
+
+[Download a release](https://github.com/RUdolf1517/Mikra/releases/latest) ·
+[First call](#first-call) · [Troubleshooting](#troubleshooting) ·
+[Updates](#updates) · [Shortcuts](#use-and-configure) · [Commands](#commands)
 
 ## Install
 
-Mikra targets macOS on Apple Silicon and Fedora x86_64 with KDE Plasma on Wayland. It uses installed system libraries and speech engines.
+| Platform | Install method | Microphone to select in your call |
+| --- | --- | --- |
+| [macOS on Apple Silicon](#macos) | Homebrew or verified arm64 archive | BlackHole 2ch |
+| [Fedora 44 x86_64](#fedora) | User installation on KDE Plasma Wayland | Mikra Microphone |
 
-### macOS (Apple Silicon)
+### macOS
 
-Install Mikra from the [Homebrew tap](https://github.com/RUdolf1517/homebrew-mikra), add the [BlackHole 2ch virtual audio driver](https://github.com/ExistentialAudio/BlackHole#installation-instructions) (installing the driver can briefly interrupt system audio), and download the default voices:
+Install the [BlackHole 2ch driver](https://github.com/ExistentialAudio/BlackHole#installation-instructions)
+outside a call. Driver installation can briefly interrupt system audio.
+
+```sh
+brew install --cask blackhole-2ch
+```
+
+For a Homebrew-managed installation, use the [Mikra tap](https://github.com/RUdolf1517/homebrew-mikra).
 
 ```sh
 brew tap RUdolf1517/mikra
 brew trust --formula RUdolf1517/mikra/mikra
 brew install RUdolf1517/mikra/mikra
-brew install --cask blackhole-2ch
-mikra voices install
-mikra check
-mikra
+mikra --version
 ```
 
-In your calling or recording app choose **BlackHole 2ch** as the microphone. Keep your usual speakers or headphones selected for system output.
+<details>
+<summary>Install the latest macOS release directly if the tap is behind</summary>
 
-### Fedora x86_64 (KDE Plasma on Wayland, `fish`)
-
-1. Install the runtime packages:
-
-```fish
-sudo dnf install gtk4 gtk4-layer-shell espeak-ng pipewire-utils pipewire-pulseaudio pulseaudio-utils wireplumber curl
-```
-
-2. Download the latest Fedora `x86_64` release archive and install Mikra for the current user:
-
-```fish
-cd /tmp
-set tag (curl -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/RUdolf1517/Mikra/releases/latest | string replace -r '.*/tag/' '')
-curl -fLO https://github.com/RUdolf1517/Mikra/releases/download/$tag/mikra-$tag-fedora-44-x86_64.tar.gz
-tar -xzf mikra-$tag-fedora-44-x86_64.tar.gz
-cd mikra-$tag-fedora-44-x86_64
-
-set -q XDG_CONFIG_HOME; and set cfg $XDG_CONFIG_HOME; or set cfg ~/.config
-set -q XDG_DATA_HOME; and set data $XDG_DATA_HOME/mikra; or set data ~/.local/share/mikra
-
-mkdir -p ~/.local/bin $data $cfg/mikra $cfg/pipewire/pipewire.conf.d
-install -m 755 mikra ~/.local/bin/mikra
-install -m 644 data/en.txt data/ru.txt data/phrases.txt $data/
-test -e $cfg/mikra/config.conf; or install -m 644 packaging/config.conf $cfg/mikra/config.conf
-fish_add_path ~/.local/bin
-```
-
-3. Enable the PipeWire virtual microphone once, download the natural neural voices (`dmitri` + `ryan`), clean up `/tmp`, and start Mikra:
-
-```fish
-install -m 644 packaging/mikra.pipewire.conf $cfg/pipewire/pipewire.conf.d/90-mikra.conf
-systemctl --user restart pipewire pipewire-pulse wireplumber
-cd ~; rm -rf /tmp/mikra-$tag-fedora-44-x86_64*
-mikra voices install
-mikra check
-mikra
-```
-
-4. Mikra registers `hotkey` from `~/.config/mikra/config.conf` (`Ctrl+Alt+Space` by default) directly with KDE Plasma's global shortcut service (`kglobalaccel`), adds an autostart entry so the shortcut stays active after reboot, and reloads `config.conf` automatically when saved. Choose **Mikra Microphone** in your calling or recording app.
-
-### Update
-
-Run `mikra updates install` on **Fedora x86_64** to install the latest stable
-release in `~/.local/bin`. On **macOS** the command prints the Homebrew commands.
-Older versions without this subcommand can use the following commands from
-the repository root or a Fedora release containing the updater scripts.
+Use this method instead of installing the formula. Download and unpack
+[the current source](https://github.com/RUdolf1517/Mikra/archive/refs/heads/main.zip),
+open a terminal in `Mikra-main` and run the following in Bash or zsh. The installer checks
+SHA-256 and the executable version. It uses the checkout's dictionaries
+and default settings for missing files.
 
 ```sh
-bash packaging/fedora-update.sh
-~/.local/bin/mikra check
+bash packaging/macos-install.sh
+export PATH="$HOME/.local/bin:$PATH"
 ```
 
-The updater verifies the release SHA256SUMS and executable version before
-replacing the user binary. It refreshes unmodified English and Russian dictionaries
-and preserves custom dictionaries, phrases, configuration, voices and PipeWire files.
-Each file is replaced by a same-filesystem rename. If a replacement fails,
-the updater restores earlier files before exiting. Use `--voices` to install default voices too.
-Quit Mikra with Ctrl+Q and launch it again to use the new binary.
-If the updater created the PipeWire configuration, restart PipeWire before
-checking audio. This interrupts active audio sessions.
+</details>
+
+Run `mikra voices install` for Yuri and Daniel. If macOS opens Accessibility
+settings, finish downloading the voices there. Continue to [First call](#first-call).
+
+### Fedora
+
+Install the runtime dependencies once. Run the updater as your normal user.
+
+```sh
+sudo dnf install gtk4 gtk4-layer-shell espeak-ng pipewire-utils pipewire-pulseaudio pulseaudio-utils wireplumber curl tar gzip util-linux
+```
+
+Download the installer to a new directory and review it before running it.
+If you already have this repository, run `bash packaging/fedora-update.sh --voices`
+from its root instead.
+
+```sh
+mkdir ~/mikra-setup && cd ~/mikra-setup && \
+curl -qfsSL --proto '=https' https://raw.githubusercontent.com/RUdolf1517/Mikra/main/packaging/fedora-update.sh -o fedora-update.sh && less fedora-update.sh
+```
+
+After reviewing the download, run it from that directory.
+
+```sh
+bash fedora-update.sh --voices
+```
+
+The installer verifies SHA-256 and the binary version, installs to
+`~/.local/bin`, and downloads the default Piper voices. Omit `--voices` to
+start with eSpeak NG. Add the directory to your PATH if needed.
+
+| Shell | Command |
+| --- | --- |
+| Bash or zsh | `export PATH="$HOME/.local/bin:$PATH"` (add it to your shell profile to keep it) |
+| fish | `fish_add_path ~/.local/bin` |
+
+After the first install, restart PipeWire **outside a call**. This interrupts
+active audio sessions. Skip this step on subsequent updates unless the
+installer reports a new PipeWire configuration.
 
 ```sh
 systemctl --user restart pipewire pipewire-pulse wireplumber
 ```
 
-Optional daily updates use a systemd user timer. Run
-`bash packaging/fedora-auto-update.sh enable` once. Use
-`~/.local/bin/mikra-fedora-auto-update status` or
-`~/.local/bin/mikra-fedora-auto-update disable` to manage it.
-The timer installs stable releases independently of notification preferences.
-Running processes continue using their current version until restarted.
+Mikra registers its shortcut with KDE and adds an autostart entry at launch.
+Remove any old manual KDE shortcut for `mikra toggle` to avoid conflicts.
 
-If you previously added a manual `mikra toggle` command in **System Settings → Keyboard → Shortcuts** on `v0.4.2` or earlier, remove that manual entry so it does not conflict with the `hotkey` registered automatically from `config.conf`.
+## First call
 
-On **macOS** (Homebrew), update the tap formula and restart Mikra:
+1. Run `mikra check`, then launch `mikra`. Keep your headphones or speakers as the system output.
+2. In your calling app, select **BlackHole 2ch** on macOS or **Mikra Microphone** on Fedora as the input.
+3. Press **Ctrl+Alt+Space**, type a short sentence and press **Enter**. Watch the calling app's input meter.
+4. To hear the same signal locally, open the panel and press **F3** before speaking. Press **F3** again to stop monitoring.
+
+## Troubleshooting
+
+| Symptom | What to check |
+| --- | --- |
+| The input meter moves but I hear nothing | Local monitoring is off by default. Try F3 (Fn+F3 on some Macs) and allow microphone access if prompted. |
+| Fedora has no virtual microphone | Run `pactl list short sinks` and look for `mikra_sink`. Check `~/.config/pipewire/pipewire.conf.d/90-mikra.conf`, then restart PipeWire as above. |
+| No sound on macOS | Run `say -a '?'` to check for BlackHole 2ch and `say -v '?'` to check installed voices. |
+| Voice sounds wrong | Run `mikra voices`, check `voice_ru` and `voice_en` in `mikra settings`, then run `mikra check`. |
+| Old version after an update | Check `command -v mikra` and `mikra --version`. Quit the running panel with Ctrl+Q and relaunch the intended binary. |
+| Release download fails | Wait for both archives and SHA256SUMS on the release page, then retry. Never bypass a failed checksum. |
+
+## Updates
+
+On Fedora with Mikra 0.6.0 or later, run `mikra updates install`. For older
+versions, rerun the Fedora installer. It keeps edited dictionaries, phrases,
+voices, settings and PipeWire configuration. Each replacement uses a local
+rename. If a replacement fails, the updater rolls back earlier replacements.
+
+From a current checkout, `bash packaging/fedora-update.sh --check` compares
+versions without installing anything. For optional daily updates, run
+`bash packaging/fedora-auto-update.sh enable`. Manage the systemd user timer
+with `~/.local/bin/mikra-fedora-auto-update status` or
+`~/.local/bin/mikra-fedora-auto-update disable`. The timer installs releases
+independently of notification settings. Rerun `enable` to refresh its scripts.
+
+On macOS, `mikra updates install` prints Homebrew instructions. For a direct
+installation repeat the archive steps above. For Homebrew run the following.
 
 ```sh
-pkill mikra || true
 brew update
 brew upgrade RUdolf1517/mikra/mikra
-mikra -V
-mikra
 ```
 
-### Build from source
+Quit with **Ctrl+Q**, check `mikra --version` and start `mikra` again.
 
-Build with Rust and Cargo (1.85 or later). On macOS install the Xcode Command Line Tools; on Fedora install `gcc cargo rust gtk4-devel gtk4-layer-shell-devel` in addition to the runtime packages above. From the project directory (POSIX `sh` / `bash`):
+## Build from source
+
+Use Rust and Cargo 1.85 or later. Install Xcode Command Line Tools on macOS.
+On Fedora add `gcc cargo rust gtk4-devel gtk4-layer-shell-devel` to the runtime
+packages above. From the repository root run the following.
 
 ```sh
 cargo build --release --locked
-mikra_config="${XDG_CONFIG_HOME:-$HOME/.config}"
-mikra_data="${XDG_DATA_HOME:-$HOME/.local/share}/mikra"
-mkdir -p "$HOME/.local/bin" "$mikra_data" "$mikra_config/mikra"
-install -m 755 target/release/mikra "$HOME/.local/bin/mikra"
-install -m 644 data/{en,ru,phrases}.txt "$mikra_data/"
-test -e "$mikra_config/mikra/config.conf" ||
-    install -m 644 packaging/config.conf "$mikra_config/mikra/config.conf"
+bash packaging/install-local.sh
+~/.local/bin/mikra check
 ```
 
-On Fedora under POSIX `sh` / `bash`, install the PipeWire configuration once with:
+The installer replaces the executable and creates missing data and settings
+files. Existing dictionaries and phrases are kept. Follow the platform steps
+above for the audio driver or PipeWire restart and voice installation.
 
-```sh
-mikra_config="${XDG_CONFIG_HOME:-$HOME/.config}"
-mkdir -p "$mikra_config/pipewire/pipewire.conf.d"
-install -m 644 packaging/mikra.pipewire.conf \
-    "$mikra_config/pipewire/pipewire.conf.d/90-mikra.conf"
-systemctl --user restart pipewire pipewire-pulse wireplumber
-```
-
-Mikra ships a single binary with a standard command line. Flags come first, then a subcommand:
+## Commands
 
 ```sh
 mikra                                   # run the panel
@@ -150,7 +176,7 @@ mikra -V | --version                    # version, one line
 mikra -h | --help                       # this help
 ```
 
-Run `~/.local/bin/mikra check` to validate the paths, voices, and audio target. On macOS, `say -a '?'` lists output devices and `say -v '?'` lists voices. On Fedora, `pactl list short sinks` and `espeak-ng --voices` list the available sink IDs and voices. `mikra settings` (or the **Cmd+,** / **Ctrl+,** shortcut inside the panel) opens `config.conf` in your editor, creating it from the example on first use.
+Run `mikra check` to validate the paths, voices, and audio target. On macOS, `say -a '?'` lists output devices and `say -v '?'` lists voices. On Fedora, `pactl list short sinks` and `espeak-ng --voices` list the available sink IDs and voices. `mikra settings` (or the **Cmd+,** / **Ctrl+,** shortcut inside the panel) opens `config.conf` in your editor, creating it from the example on first use.
 
 ## Use and configure
 
@@ -214,7 +240,7 @@ For a size check, run `wc -c < target/release/mikra`. Installed speech engines, 
 
 **Additional languages.** Run `mikra languages` to list available packs. Install or refresh German, Spanish, French, or Hebrew with `mikra languages install he` (or `de`, `es`, `fr`). With the default `language = auto`, Mikra automatically detects Russian, English, and Hebrew by script (on macOS, install Apple's Hebrew voice with `mikra voices install Carmit`; on Fedora, `eSpeak NG` speaks `he` out of the box, or set `voice_he` to a custom Piper `.onnx` model). For dedicated single-language mode, set `language = he` (or `de`, `es`, `fr`) in `config.conf`. Set `dictionary` or `dictionary_he` to use your own UTF-8 word list and `voice` or `voice_he` to pick an installed voice. Use `mikra languages remove he` to remove a downloaded list. The lists are adapted from [FrequencyWords](https://github.com/hermitdave/FrequencyWords/tree/525f9b560de45753a5ea01069454e72e9aa541c6/content/2018) under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/), shortened to 2,500 entries with counts removed. Installed dictionaries and voices work offline.
 
-### Native integration
+## Native integration
 
 Mikra builds its panel, shortcut handlers and audio bridge entirely from Rust.
 The system ABI declarations live in `src/linux/ffi.rs` and `src/macos/`.
@@ -228,10 +254,18 @@ records the PipeWire microphone and monitor. To check a Mac with BlackHole
 installed, select headphones as the system output and run
 `cargo test --locked cached_audio_replays_and_cancels -- --ignored`.
 
-### Homebrew release automation
+## Homebrew release automation
 
 Set the Mikra Actions secret `HOMEBREW_TAP_TOKEN` to a fine-grained token
 with Contents read/write access to `RUdolf1517/homebrew-mikra`. After the
 release job uploads checksums it verifies the macOS archive and updates the
 URL, version and SHA-256 in `Formula/mikra.rb`. Without the secret the job
 skips this step. Rerunning an older release cannot downgrade the formula.
+
+
+To preview a formula without writing to the tap, authenticate the GitHub CLI
+and place the macOS archive and SHA256SUMS in `dist/`. Use the matching tag.
+
+```sh
+python3 packaging/update_homebrew.py v0.6.0 dist --dry-run
+```

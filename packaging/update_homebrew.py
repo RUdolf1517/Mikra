@@ -1,11 +1,11 @@
 """Publish a verified macOS asset to the Mikra tap from the release job."""
+import argparse
 import base64
 import hashlib
 import json
 from pathlib import Path
 import re
 import subprocess
-import sys
 
 FORMULA = "repos/RUdolf1517/homebrew-mikra/contents/Formula/mikra.rb"
 DOWNLOAD = "https://github.com/RUdolf1517/Mikra/releases/download"
@@ -24,7 +24,6 @@ def update(formula, tag, dist):
     if len(current) != 1:
         raise ValueError("Expected a single stable formula version")
     if tuple(map(int, current[0].split("."))) > tuple(map(int, version.split("."))):
-        print("Tap already has a newer release")
         return formula
     fields = {"url": f"{DOWNLOAD}/{tag}/{name}", "version": version, "sha256": digest}
     for key, value in fields.items():
@@ -34,10 +33,13 @@ def update(formula, tag, dist):
     return formula
 
 
-def publish(tag, dist):
+def publish(tag, dist, *, dry_run=False):
     info = json.loads(subprocess.check_output(["gh", "api", FORMULA]))
     original = base64.b64decode(info["content"]).decode()
     updated = update(original, tag, dist)
+    if dry_run:
+        print(updated, end="")
+        return
     if updated == original:
         return
     # GitHub rejects the PUT if a maintainer edited the formula since our GET.
@@ -48,4 +50,9 @@ def publish(tag, dist):
 
 
 if __name__ == "__main__":
-    publish(sys.argv[1], Path(sys.argv[2]))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("tag", help="Stable release tag, e.g. v0.6.0")
+    parser.add_argument("dist", type=Path, help="Directory with the macOS tarball and SHA256SUMS")
+    parser.add_argument("--dry-run", action="store_true", help="Print the proposed formula without publishing")
+    args = parser.parse_args()
+    publish(args.tag, args.dist, dry_run=args.dry_run)

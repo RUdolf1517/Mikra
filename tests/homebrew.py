@@ -39,6 +39,13 @@ class FormulaTest(unittest.TestCase):
             newer = OLD.replace("0.5.2", "0.10.0")
             self.assertEqual(update(newer, "v0.6.0", self.dist), newer)
 
+    def test_preview_never_writes(self):
+        with patch("subprocess.check_output") as get, patch("subprocess.run") as put, patch("builtins.print") as output:
+            get.return_value = json.dumps({"content": base64.b64encode(OLD.encode()).decode()})
+            publish("v0.6.0", self.dist, dry_run=True)
+            self.assertIn(self.digest, output.call_args.args[0])
+            put.assert_not_called()
+
     def test_rejects_bad_inputs(self):
         for formula, tag in [(OLD, "v../bad"), (OLD + OLD, "v0.6.0")]:
             with self.assertRaises(ValueError):
