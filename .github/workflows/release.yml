@@ -217,6 +217,10 @@ jobs:
     needs: [macos, fedora]
     runs-on: ubuntu-26.04
     steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          persist-credentials: false
       - name: Generate and upload SHA256SUMS
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -229,3 +233,14 @@ jobs:
           (cd dist && sha256sum *.tar.gz > SHA256SUMS)
           cat dist/SHA256SUMS | tee -a "$GITHUB_STEP_SUMMARY"
           gh release upload "v${VERSION}" dist/SHA256SUMS --clobber
+
+      - name: Update the Homebrew tap when a token is configured
+        env:
+          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          if [[ -z "$GH_TOKEN" ]]; then
+            echo "No HOMEBREW_TAP_TOKEN configured. Skipping tap update."
+            exit 0
+          fi
+          python3 packaging/update_homebrew.py "$TAG" dist

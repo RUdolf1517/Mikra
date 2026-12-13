@@ -97,7 +97,36 @@ fn skipped(config: &Path, tag: &str) -> bool {
         .is_ok_and(|value| value.trim() == tag)
 }
 
+#[cfg(target_os = "linux")]
+fn install() -> Result<(), String> {
+    // Share validation, locking and rollback with the optional systemd timer.
+    let status = Command::new("bash")
+        .args([
+            "-c",
+            include_str!("../packaging/fedora-update.sh"),
+            "mikra-fedora-update",
+        ])
+        .status()
+        .map_err(|e| format!("Could not launch the Fedora updater: {e}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!(
+            "Fedora updater failed ({status}). See the error above."
+        ))
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn install() -> Result<(), String> {
+    println!("To update Mikra with Homebrew, run:\nbrew update && brew upgrade RUdolf1517/mikra/mikra\nThen quit and reopen Mikra.");
+    Ok(())
+}
+
 pub fn command(config: &Path, action: Option<&str>) -> Result<(), String> {
+    if action == Some("install") {
+        return install();
+    }
     let save = |file, value: String| -> Result<(), String> {
         fs::create_dir_all(config.parent().unwrap())
             .and_then(|()| fs::write(config.with_file_name(file), value))
@@ -109,7 +138,7 @@ pub fn command(config: &Path, action: Option<&str>) -> Result<(), String> {
         return Ok(());
     }
     if !matches!(action, None | Some("open" | "skip")) {
-        return Err("Usage: mikra updates [open | later | skip]".into());
+        return Err("Usage: mikra updates [install | open | later | skip]".into());
     }
     let Some(tag) = latest()? else {
         println!("No newer release is available for this platform.");
@@ -128,7 +157,7 @@ pub fn command(config: &Path, action: Option<&str>) -> Result<(), String> {
                 return Err("Could not open the release page.".into());
             }
         }
-        _ => println!("Mikra {tag} is available. Changelog and download: {url}\nUse mikra updates open, later or skip."),
+        _ => println!("Mikra {tag} is available. Changelog and download: {url}\nRun mikra updates install to update, or use open, later or skip."),
     }
     Ok(())
 }

@@ -11,6 +11,7 @@ sed 's@^\. /etc/os-release@ID=fedora@' packaging/fedora-update.sh >"$root/update
 cat >"$root/tools/curl" <<'MOCK'
 #!/usr/bin/env bash
 set -eu
+[[ -z ${OFFLINE:-} ]] || exit 7
 url=${!#}
 if [[ $url == */latest ]]; then
   echo "https://github.com/RUdolf1517/Mikra/releases/tag/v0.6.0"
@@ -25,6 +26,7 @@ pkg=mikra-v0.6.0-fedora-44-x86_64
 mkdir -p "$releases/$pkg"/{packaging,data}
 cp packaging/*.conf "$releases/$pkg/packaging/"
 cp data/{en,ru,phrases}.txt "$releases/$pkg/data/"
+echo newword >>"$releases/$pkg/data/en.txt"
 printf '#!/bin/sh\necho mikra 0.6.0\n' >"$releases/$pkg/mikra"
 chmod +x "$releases/$pkg/mikra"
 (cd "$releases"; tar czf "$pkg.tar.gz" "$pkg"; sha256sum "$pkg.tar.gz" >SHA256SUMS)
@@ -33,6 +35,12 @@ mkdir -p "$bin" "$XDG_CONFIG_HOME/mikra"
 echo custom >"$XDG_CONFIG_HOME/mikra/config.conf"
 printf '#!/bin/sh\necho mikra 0.5.0\n' >"$bin/mikra"
 chmod +x "$bin/mikra"
+data=$XDG_DATA_HOME/mikra
+mkdir -p "$data"
+cp data/en.txt "$data/en.txt"
+echo local >"$data/phrases.txt"
+if OFFLINE=1 bash "$root/update"; then exit 1; fi
+cmp data/en.txt "$data/en.txt"
 mv "$releases/SHA256SUMS" "$root/good"
 for digest in missing "$(printf '%064d  %s.tar.gz' 0 "$pkg")"; do
   echo "$digest" >"$releases/SHA256SUMS"
@@ -48,10 +56,32 @@ if bash "$root/update"; then exit 1; fi
 if compgen -G "$bin/.mikra-update.*" >/dev/null; then exit 1; fi
 mv "$root/good.tar.gz" "$releases/$pkg.tar.gz"
 mv "$root/good" "$releases/SHA256SUMS"
+# Fail the last rename after the dictionaries have been replaced.
+cat >"$root/tools/mv" <<'MOCK'
+#!/usr/bin/env bash
+if [[ ${!#} == "$HOME/.local/bin/mikra" ]]; then
+  echo "Permission denied" >&2
+  exit 1
+fi
+exec /usr/bin/mv "$@"
+MOCK
+chmod +x "$root/tools/mv"
+if bash "$root/update"; then exit 1; fi
+rm "$root/tools/mv"
+cmp data/en.txt "$data/en.txt"
+[[ ! -e "$data/ru.txt" && ! -e "$data/.mikra-base-sha256" ]]
+[[ $("$bin/mikra" --version) == 'mikra 0.5.0' ]]
+grep -qx custom "$XDG_CONFIG_HOME/mikra/config.conf"
 bash "$root/update"
 [[ $("$bin/mikra" --version) == 'mikra 0.6.0' ]]
 grep -qx custom "$XDG_CONFIG_HOME/mikra/config.conf"
 cmp data/ru.txt "$XDG_DATA_HOME/mikra/ru.txt"
+cmp "$releases/$pkg/data/en.txt" "$data/en.txt"
+grep -qx local "$data/phrases.txt"
+echo customword >>"$data/ru.txt"
+printf '#!/bin/sh\necho mikra 0.5.0\n' >"$bin/mikra"
+bash "$root/update"
+grep -qx customword "$data/ru.txt"
 cmp packaging/mikra.pipewire.conf "$XDG_CONFIG_HOME/pipewire/pipewire.conf.d/90-mikra.conf"
 rm "$releases/SHA256SUMS"
 bash "$root/update"

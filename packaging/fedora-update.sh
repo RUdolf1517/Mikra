@@ -13,14 +13,17 @@ case $(uname -m) in
   x86_64) arch=$(uname -m) ;;
   *) fail 'No release for this CPU architecture.' ;;
 esac
-for tool in curl sha256sum tar flock awk sort install; do
+for tool in curl sha256sum tar flock awk sort install mktemp ln mv; do
   command -v "$tool" >/dev/null || fail "Install $tool first."
 done
 
 bin=$HOME/.local/bin
 config=${XDG_CONFIG_HOME:-$HOME/.config}
 data=${XDG_DATA_HOME:-$HOME/.local/share}/mikra
+[[ $config == /* ]] || config=$HOME/.config
+[[ $data == /* ]] || data=$HOME/.local/share/mikra
 state=${XDG_STATE_HOME:-$HOME/.local/state}/mikra
+[[ $state == /* ]] || state=$HOME/.local/state/mikra
 mkdir -p "$state"
 exec 9>"$state/update.lock"
 flock -n 9 || fail 'Another update is already running.'
@@ -28,7 +31,7 @@ flock -n 9 || fail 'Another update is already running.'
 repo=https://github.com/RUdolf1517/Mikra/releases
 download() {
   curl -q --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
-    --connect-timeout 15 --max-time 180 --retry 2 "$@"
+    --connect-timeout 15 --max-time 180 --retry 2 "$@" || fail 'Download failed. Check the network and GitHub release assets.'
 }
 release=$(download --head --output /dev/null --write-out '%{url_effective}' "$repo/latest")
 [[ $release == "$repo/tag/"* ]] || fail 'GitHub did not return a release tag.'
@@ -49,11 +52,50 @@ fi
 
 tmp=$(mktemp -d)
 new_binary=
+# Stage next to each destination so rename never crosses filesystems.
+# A hard link keeps the previous inode available for rollback.
+declare -a targets=() work=()
+committed=0
+attempted=0
 cleanup() {
-  if [[ -n "$new_binary" && -e "$new_binary" ]]; then rm -- "$new_binary"; fi
-  rm -r -- "$tmp"
+  local result=$? i dir
+  trap - EXIT
+  trap '' HUP INT TERM
+  set +e
+  if (( !committed )); then
+    for ((i=attempted-1; i>=0; i--)); do
+      dir=${work[i]}
+      if [[ -e "$dir/new" ]]; then continue; fi
+      if [[ -e "$dir/old" ]]; then
+        mv -fT -- "$dir/old" "${targets[i]}" || {
+          printf 'Mikra: recover %s from %s/old\n' "${targets[i]}" "$dir" >&2
+          work[i]=''
+        }
+      else
+        rm -f -- "${targets[i]}"
+      fi
+    done
+  fi
+  for dir in "${work[@]}"; do
+    if [[ -n "$dir" ]]; then rm -rf -- "$dir"; fi
+  done
+  if [[ -n "$new_binary" ]]; then rm -f -- "$new_binary"; fi
+  rm -rf -- "$tmp"
+  exit "$result"
 }
 trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+prepare() {
+  local src=$1 dest=$2 dir
+  dir=$(mktemp -d "${dest%/*}/.mikra-stage.XXXXXX")
+  work+=("$dir")
+  targets+=("$dest")
+  if [[ -e "$dest" || -L "$dest" ]]; then
+    [[ -f "$dest" && ! -L "$dest" ]] || fail "Unexpected destination: $dest"
+    ln -- "$dest" "$dir/old"
+  fi
+  install -m 644 "$src" "$dir/new"
+}
 package="mikra-$tag-fedora-44-$arch"
 archive=$package.tar.gz
 download --output "$tmp/SHA256SUMS" "$repo/download/$tag/SHA256SUMS"
@@ -82,19 +124,55 @@ install -m 755 "$stage/mikra" "$new_binary"
 reported=$("$new_binary" --version) || fail 'The downloaded binary cannot run. Check Fedora runtime dependencies.'
 [[ $reported == "mikra $version" ]] || fail 'The downloaded binary does not match the release.'
 
-# Existing settings, voice packs, dictionaries and PipeWire files belong to the user.
-mkdir -p "$bin" "$data" "$config/mikra" "$config/pipewire/pipewire.conf.d"
-install_missing() {
-  if [[ ! -e "$2" && ! -L "$2" ]]; then install -m 644 "$1" "$2"; fi
+# Earlier releases shipped the same two stock dictionaries. On subsequent
+# updates compare with the manifest of the last successful installation.
+mkdir -p "$data" "$config/mikra" "$config/pipewire/pipewire.conf.d"
+manifest=$data/.mikra-base-sha256
+for name in en.txt ru.txt; do
+  [[ -s "$stage/data/$name" ]] || fail "Empty dictionary: $name"
+  if [[ -L "$data/$name" ]]; then continue; fi
+  if [[ -e "$data/$name" ]]; then
+    [[ -f "$data/$name" ]] || fail "Not a dictionary file: $data/$name"
+    if [[ -f "$manifest" ]]; then
+      expected=$(awk -v file="$name" '$2 == file { print $1 }' "$manifest")
+    elif [[ $name == en.txt ]]; then
+      expected=1afa608053a93002f701968293a516aea97ed3098f5e584caa76b3ef019611f3
+    else
+      expected=de6d1fa5d662d503ceb24d4844636ecad71c94eb236c430f27b3a0d9b741d429
+    fi
+    actual=$(sha256sum < "$data/$name")
+    if [[ ${actual%% *} != "$expected" ]]; then
+      printf 'Keeping modified dictionary %s\n' "$data/$name"
+      continue
+    fi
+  fi
+  prepare "$stage/data/$name" "$data/$name"
+done
+(cd "$stage/data" && sha256sum en.txt ru.txt) >"$tmp/manifest"
+prepare "$tmp/manifest" "$manifest"
+prepare_missing() {
+  if [[ ! -e "$2" && ! -L "$2" ]]; then prepare "$1" "$2"; fi
 }
-for name in en.txt ru.txt phrases.txt; do install_missing "$stage/data/$name" "$data/$name"; done
-install_missing "$stage/packaging/config.conf" "$config/mikra/config.conf"
+prepare_missing "$stage/data/phrases.txt" "$data/phrases.txt"
+prepare_missing "$stage/packaging/config.conf" "$config/mikra/config.conf"
 pipewire=$config/pipewire/pipewire.conf.d/90-mikra.conf
+new_pipewire=0
 if [[ ! -e "$pipewire" && ! -L "$pipewire" ]]; then
-  install_missing "$stage/packaging/mikra.pipewire.conf" "$pipewire"
+  prepare "$stage/packaging/mikra.pipewire.conf" "$pipewire"
+  new_pipewire=1
+fi
+# Commit the binary last. Restore earlier files if any rename fails.
+for i in "${!targets[@]}"; do
+  attempted=$((i+1))
+  mv -fT -- "${work[i]}/new" "${targets[i]}"
+done
+trap '' HUP INT TERM
+mv -fT -- "$new_binary" "$bin/mikra"
+committed=1
+trap - HUP INT TERM
+if ((new_pipewire)); then
   printf 'PipeWire setup installed. Restart PipeWire when convenient to enable the virtual microphone.\n'
 fi
-mv -fT -- "$new_binary" "$bin/mikra"
 printf 'Installed Mikra %s. A running Mikra will pick up the update on restart.\n' "$version"
 
 if [[ $install_voices == --voices ]]; then "$bin/mikra" voices install; fi
