@@ -9,9 +9,7 @@ use std::{
 };
 
 #[cfg(target_os = "macos")]
-extern "C" {
-    fn mikra_install_voice(name: *const std::ffi::c_char) -> bool;
-}
+use crate::macos::audio::mikra_install_voice;
 
 #[cfg(target_os = "linux")]
 pub struct PiperVoice {
