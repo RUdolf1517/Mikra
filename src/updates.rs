@@ -9,6 +9,9 @@ use std::{
 const RELEASES: &str = "https://github.com/RUdolf1517/Mikra/releases";
 
 fn version(value: &str) -> Option<(u32, u32, u32)> {
+    if !value.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
+        return None;
+    }
     let mut parts = value.split('.');
     let release = (
         parts.next()?.parse().ok()?,
@@ -175,7 +178,11 @@ impl Checker {
         if let Some(result) = self
             .result
             .as_ref()
-            .and_then(|result| result.try_recv().ok())
+            .and_then(|result| match result.try_recv() {
+                Ok(tag) => Some(tag),
+                Err(mpsc::TryRecvError::Disconnected) => Some(None),
+                Err(mpsc::TryRecvError::Empty) => None,
+            })
         {
             self.result = None;
             self.pending = result;
@@ -205,7 +212,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn worker_disconnect_does_not_block_future_checks() {
+        let mut checker = Checker::new(PathBuf::from("config.conf"), 1);
+        checker.next = Instant::now() + Duration::from_secs(60);
+        let (sender, receiver) = mpsc::channel();
+        checker.result = Some(receiver);
+        drop(sender);
+        checker.poll();
+        assert!(checker.result.is_none());
+    }
+
+    #[test]
     fn stable_versions_compare_numerically() {
+        assert_eq!(version("+1.2.3"), None);
         assert!(version("0.10.0") > version("0.2.9"));
         assert_eq!(version("1.2.3-rc"), None);
         assert_eq!(version("1.2.3.4"), None);

@@ -158,24 +158,33 @@ impl App {
         let hotkey_changed = next.hotkey != self.config.hotkey;
         self.speech = Speech::new(&next, &self.paths);
         self.dictionary = dictionary;
+        if next.update_interval_hours != self.config.update_interval_hours {
+            self.updates =
+                updates::Checker::new(self.paths.config.clone(), next.update_interval_hours);
+        }
         self.config = next;
         if !self.config.typing_sound {
             self.cancel_typing_clicks();
         }
         self.restart_warmup();
         self.update_hint();
-        if hotkey_changed
-            && unsafe { ui_hotkey(self.config.hotkey.code, self.config.hotkey.mods) } == 0
-        {
-            self.notice = format!(
-                "Shortcut {} is already in use; change hotkey in config.conf.",
-                self.config.hotkey
-            );
+        if hotkey_changed {
+            self.register_hotkey();
         } else {
             self.notice.clear();
         }
         self.selected = 0;
         self.refresh();
+    }
+
+    fn register_hotkey(&mut self) {
+        let hotkey = self.config.hotkey;
+        let result = unsafe { ui_hotkey(hotkey.code, hotkey.mods) };
+        self.notice = match result {
+            0 => format!("Shortcut {hotkey} is already in use; change hotkey in config.conf."),
+            ..=-1 => format!("Could not register {hotkey}. Check the desktop shortcut service."),
+            _ => String::new(),
+        };
     }
 
     fn play_pending_clicks(&mut self) {
@@ -224,6 +233,7 @@ impl App {
     }
 
     fn refresh(&mut self) {
+        let mut needs_translation = false;
         match translate::parse_command(&self.text) {
             translate::Command::None => {
                 self.translate_status.clear();
@@ -298,7 +308,10 @@ impl App {
                         .trigger_for(trimmed)
                         .unwrap_or(trimmed)
                         .to_owned();
-                    if translate::already_in_target(language, &source, self.config.language)
+                    if source.len() > MAX_BYTES {
+                        self.translate_status =
+                            "Text is too long. Enter up to 16 KiB of UTF-8 text.".into();
+                    } else if translate::already_in_target(language, &source, self.config.language)
                         || self.translator.is_known_target(language, &source)
                     {
                         self.translate_status = format!(
@@ -310,6 +323,7 @@ impl App {
                             "Target: {label} — network translation is off (`mikra translate enable` or translate = true)"
                         );
                     } else {
+                        needs_translation = true;
                         match self.translator.lookup(language, &source) {
                             translate::Lookup::Ready(translated) => {
                                 let editable = format!(">{} {translated}", language.code());
@@ -341,6 +355,10 @@ impl App {
                 self.suggestions = suggestions;
             }
         }
+        if !needs_translation {
+            self.translator.cancel_queued();
+        }
+        self.selected = self.selected.min(self.suggestions.len().saturating_sub(1));
         self.render();
         self.render_status();
     }
@@ -494,10 +512,6 @@ impl App {
                 if translate::already_in_target(language, &source, self.config.language)
                     || self.translator.is_known_target(language, &source)
                 {
-                    if let Err(error) = self.speech.check_ready(language) {
-                        self.notice(&error);
-                        return;
-                    }
                     self.start_speaking(source, Some(language));
                     return;
                 }
@@ -510,28 +524,13 @@ impl App {
                 if let Some(translated) =
                     self.translator.cached(language, &source).map(str::to_owned)
                 {
-                    if let Err(error) = self.speech.check_ready(language) {
-                        self.notice(&error);
-                        return;
-                    }
                     self.start_speaking(translated, Some(language));
                     return;
                 }
-                match self.translator.translate_now(language, &source) {
-                    Ok(translated) => {
-                        if translated.trim().eq_ignore_ascii_case(source.trim()) {
-                            if let Err(error) = self.speech.check_ready(language) {
-                                self.notice(&error);
-                                return;
-                            }
-                            self.start_speaking(translated, Some(language));
-                        } else {
-                            self.selected = 0;
-                            self.refresh();
-                        }
-                    }
-                    Err(error) => self.notice(&error),
-                }
+                // Keep the draft editable while the background request completes.
+                self.selected = 0;
+                self.translator.request_now(language, &source);
+                self.refresh();
             }
         }
     }
@@ -613,12 +612,7 @@ fn with_app<R>(state: *const c_void, f: impl FnOnce(&mut App) -> R) -> Option<R>
 extern "C" fn mikra_ready(state: *const c_void) {
     with_app(state, |state| {
         #[cfg(target_os = "linux")]
-        if unsafe { ui_hotkey(state.config.hotkey.code, state.config.hotkey.mods) } == 0 {
-            state.notice = format!(
-                "Shortcut {} is already in use; change hotkey in config.conf.",
-                state.config.hotkey
-            );
-        }
+        state.register_hotkey();
         state.restart_warmup();
         state.update_hint();
         state.refresh();
@@ -660,6 +654,7 @@ extern "C" fn mikra_key(state: *const c_void, code: u32, mods: u32) -> c_int {
             2 => state.accept(),
             3 => state.submit(),
             4 => {
+                state.translator.cancel_queued();
                 state.cancel_typing_clicks();
                 unsafe { ui_hide() };
             }
@@ -834,7 +829,8 @@ fn run_app(background: bool) -> Result<(), String> {
     let speech = Speech::new(&config, &paths);
     let updates = updates::Checker::new(paths.config.clone(), config.update_interval_hours);
     let width = config.width;
-    let rows = config.suggestions as u32;
+    // Both native panels allocate labels once. Keep spare rows hidden until needed.
+    let rows = config::MAX_SUGGESTIONS as u32;
     let hotkey_code = config.hotkey.code;
     let hotkey_mods = config.hotkey.mods;
     let app = RefCell::new(App {

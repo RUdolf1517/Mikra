@@ -39,6 +39,14 @@ for digest in missing "$(printf '%064d  %s.tar.gz' 0 "$pkg")"; do
   if bash "$root/update"; then exit 1; fi
   [[ $("$bin/mikra" --version) == 'mikra 0.5.0' ]]
 done
+# A valid checksum alone does not prove that the binary matches the tag.
+sed -i 's/0.6.0/0.4.0/' "$releases/$pkg/mikra"
+mv "$releases/$pkg.tar.gz" "$root/good.tar.gz"
+(cd "$releases"; tar czf "$pkg.tar.gz" "$pkg"; sha256sum "$pkg.tar.gz" >SHA256SUMS)
+if bash "$root/update"; then exit 1; fi
+[[ $("$bin/mikra" --version) == 'mikra 0.5.0' ]]
+if compgen -G "$bin/.mikra-update.*" >/dev/null; then exit 1; fi
+mv "$root/good.tar.gz" "$releases/$pkg.tar.gz"
 mv "$root/good" "$releases/SHA256SUMS"
 bash "$root/update"
 [[ $("$bin/mikra" --version) == 'mikra 0.6.0' ]]

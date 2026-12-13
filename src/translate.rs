@@ -247,6 +247,9 @@ pub fn parse_dj1_response(body: &str) -> Result<String, String> {
     if !found_sentences || trimmed.is_empty() {
         return Err("The translation service returned an empty translation.".into());
     }
+    if trimmed.contains('\0') {
+        return Err("Translation contains an invalid null character.".into());
+    }
     Ok(trimmed.to_owned())
 }
 
@@ -398,6 +401,13 @@ impl<'a> Json<'a> {
     }
 
     fn skip_value(&mut self) -> bool {
+        self.skip_nested(64)
+    }
+
+    fn skip_nested(&mut self, remaining: usize) -> bool {
+        if remaining == 0 {
+            return false;
+        }
         self.skip_ws();
         match self.peek() {
             Some(b'"') => self.parse_string().is_some(),
@@ -412,7 +422,7 @@ impl<'a> Json<'a> {
                         return false;
                     }
                     self.skip_ws();
-                    if !self.eat(b':') || !self.skip_value() {
+                    if !self.eat(b':') || !self.skip_nested(remaining - 1) {
                         return false;
                     }
                     self.skip_ws();
@@ -429,7 +439,7 @@ impl<'a> Json<'a> {
                     if self.eat(b']') {
                         return true;
                     }
-                    if !self.skip_value() {
+                    if !self.skip_nested(remaining - 1) {
                         return false;
                     }
                     self.skip_ws();
@@ -517,6 +527,7 @@ impl Session {
         }
         if let Some((err_lang, err_src, message)) = &self.last_error {
             if *err_lang == target && err_src == trimmed {
+                self.queued = None;
                 return Lookup::Failed(message.clone());
             }
         }
@@ -545,7 +556,14 @@ impl Session {
     pub fn poll(&mut self) -> bool {
         let mut changed = false;
         if let Some(inflight) = &self.inflight {
-            if let Ok(result) = inflight.rx.try_recv() {
+            let result = match inflight.rx.try_recv() {
+                Ok(result) => Some(result),
+                Err(mpsc::TryRecvError::Empty) => None,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    Some(Err("Translation worker stopped.".into()))
+                }
+            };
+            if let Some(result) = result {
                 let finished = self.inflight.take().unwrap();
                 match result {
                     Ok(translated) => {
@@ -592,42 +610,15 @@ impl Session {
         changed
     }
 
-    pub fn translate_now(&mut self, target: Language, source: &str) -> Result<String, String> {
-        let trimmed = source.trim();
-        if let Some(hit) = self.cached(target, trimmed) {
-            return Ok(hit.to_owned());
-        }
+    pub fn cancel_queued(&mut self) {
         self.queued = None;
-        if self
-            .inflight
-            .as_ref()
-            .is_some_and(|job| job.target == target && job.source == trimmed)
-        {
-            let inflight = self.inflight.take().unwrap();
-            if let Ok(result) = inflight.rx.recv_timeout(Duration::from_secs(7)) {
-                return match result {
-                    Ok(translated) => {
-                        self.last_error = None;
-                        self.store(target, trimmed.to_owned(), translated.clone());
-                        Ok(translated)
-                    }
-                    Err(error) => {
-                        self.last_error = Some((target, trimmed.to_owned(), error.clone()));
-                        Err(error)
-                    }
-                };
-            }
-        }
-        match translate_remote(target, trimmed) {
-            Ok(translated) => {
-                self.last_error = None;
-                self.store(target, trimmed.to_owned(), translated.clone());
-                Ok(translated)
-            }
-            Err(error) => {
-                self.last_error = Some((target, trimmed.to_owned(), error.clone()));
-                Err(error)
-            }
+    }
+
+    pub fn request_now(&mut self, target: Language, source: &str) {
+        self.last_error = None;
+        self.lookup(target, source);
+        if let Some(queued) = &mut self.queued {
+            queued.due = Instant::now();
         }
     }
 }
@@ -719,6 +710,38 @@ fn rewrite_bool_option(contents: &str, name: &str, value: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cancelled_and_disconnected_requests_do_not_block_retries() {
+        let mut session = Session::new();
+        session.request_now(Language::En, "Привет");
+        session.cancel_queued();
+        assert!(!session.poll());
+        assert!(session.inflight.is_none());
+        let (tx, rx) = mpsc::channel();
+        drop(tx);
+        session.inflight = Some(Inflight {
+            target: Language::En,
+            source: "Привет".into(),
+            rx,
+        });
+        assert!(session.poll());
+        assert!(matches!(
+            session.lookup(Language::En, "Привет"),
+            Lookup::Failed(_)
+        ));
+        session.request_now(Language::En, "Привет");
+        assert!(session.queued.is_some());
+        assert!(session.inflight.is_none());
+    }
+
+    #[test]
+    fn rejects_invalid_native_strings_and_excessive_json_depth() {
+        assert!(parse_dj1_response(r#"{"sentences":[{"trans":"a\u0000b"}]}"#).is_err());
+        let nested = format!("{}0{}", "[".repeat(128), "]".repeat(128));
+        let body = format!(r#"{{"other":{nested},"sentences":[{{"trans":"ok"}}]}}"#);
+        assert!(parse_dj1_response(&body).is_err());
+    }
 
     #[test]
     fn parses_prefix_only_at_start_of_input() {
