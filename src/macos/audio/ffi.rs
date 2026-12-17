@@ -39,6 +39,7 @@ pub type Output = unsafe extern "C" fn(Id, Id, *mut Buffer);
 pub type Input = unsafe extern "C" fn(Id, Id, *mut Buffer, Id, u32, Id);
 extern "C" {
     pub static NSVoiceName: Id;
+    pub static NSVoiceLocaleIdentifier: Id;
     pub static kSpeechOutputToAudioDeviceProperty: Id;
     pub static AVMediaTypeAudio: Id;
     pub static kCFRunLoopDefaultMode: Id;

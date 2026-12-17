@@ -108,6 +108,18 @@ Remove any old manual KDE shortcut for `mikra toggle` to avoid conflicts.
 
 ## Troubleshooting
 
+Run `mikra check` first. On Fedora it synthesizes a short phrase for each
+configured language without playing it and checks the virtual microphone
+route and mute state. Run `mikra check --audio` outside a live call to send
+a spoken test to the selected device. In automatic mode this sends Russian
+and English separately. Watch the input meter in your calling app to check
+reception. Use F3 in the panel for local monitoring.
+
+If automatic Piper or RHVoice synthesis fails, Mikra tries eSpeak NG for
+that utterance and prints the error to the terminal. An explicitly selected
+voice stays pinned. Clear its setting to re-enable automatic selection.
+
+
 | Symptom | What to check |
 | --- | --- |
 | The input meter moves but I hear nothing | Local monitoring is off by default. Try F3 (Fn+F3 on some Macs) and allow microphone access if prompted. |
@@ -162,6 +174,7 @@ above for the audio driver or PipeWire restart and voice installation.
 ```sh
 mikra                                   # run the panel
 mikra check                             # validate paths, voices and the audio target
+mikra check --audio                     # send a spoken test to the configured output
 mikra toggle                            # show or hide the panel (Fedora global shortcut)
 mikra updates [install | open | later | skip]     # check or manage release updates
 mikra languages [install | remove CODE]  # manage extra language packs (de, es, fr, he)
@@ -193,7 +206,7 @@ Run `mikra check` to validate the paths, voices, and audio target. On macOS, `sa
 | F5 | Convert the entire draft, keeping its language prefix |
 | Cmd+, (macOS) / Ctrl+, (Fedora) | Open settings (the configuration file) |
 
-Mikra speaks words one at a time in their original order. The panel closes when speech starts. A new submission interrupts the previous one. An audio error reopens the panel and preserves the draft.
+Mikra synthesizes phrases with their punctuation. On Fedora, long drafts are split into sections of up to 320 characters to bound the audio buffer. The panel closes when speech starts. A new submission interrupts the previous one. An audio error reopens the panel and preserves the draft.
 
 On Mac keyboards with media keys, use `Fn+F3` to toggle monitoring.
 
@@ -210,7 +223,7 @@ Mikra displays three suggestions by default. Set `suggestions` to a number from 
 
 Edit `$XDG_CONFIG_HOME/mikra/config.conf` (default `~/.config/mikra/config.conf`); saving `config.conf` reloads shortcuts, voices, and phrases automatically. Copy the [example configuration](packaging/config.conf) there if needed. Relative dictionary and phrase paths are resolved next to the config. Dictionary and phrase files contain one UTF-8 entry per line.
 
-Mikra defaults to male voices. On macOS, download **Yuri** for Russian and **Daniel** for English; on Fedora, run `mikra voices install` to download the offline Piper neural speech engine and natural **dmitri** (`ru_RU-dmitri-medium`) + **ryan** (`en_US-ryan-medium`) voices, or run `mikra voices install yuriy bdl` for lightweight compact synthetic **RHVoice** voices (**Yuriy** + **Bdl**, matching the crisp synthetic character of macOS compact Yuri on low-end hardware), with `eSpeak NG` kept as an offline fallback. Set `voice_ru` and `voice_en` in `config.conf` to select a specific installed voice (for example `yuriy` / `bdl`, or `denis`, `ruslan`, `irina`, `alan`, `lessac`), or set `robotic = true` to flatten Piper's neural prosody into a uniform mechanical delivery.
+Mikra prefers male voices by default. On macOS, if the preferred voice is missing, automatic selection uses another installed voice in the same language. On macOS, download **Yuri** for Russian and **Daniel** for English; on Fedora, run `mikra voices install` to download the offline Piper neural speech engine and natural **dmitri** (`ru_RU-dmitri-medium`) + **ryan** (`en_US-ryan-medium`) voices, or run `mikra voices install yuriy bdl` for lightweight compact synthetic **RHVoice** voices (**Yuriy** + **Bdl**, matching the crisp synthetic character of macOS compact Yuri on low-end hardware), with `eSpeak NG` kept as an offline fallback. Set `voice_ru` and `voice_en` in `config.conf` to select a specific installed voice (for example `yuriy` / `bdl`, or `denis`, `ruslan`, `irina`, `alan`, `lessac`), or set `robotic = true` to flatten Piper's neural prosody into a uniform mechanical delivery.
 
 **Voices.** List what your system provides and install the ones Mikra wants without digging through system panels:
 

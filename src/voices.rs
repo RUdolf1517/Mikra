@@ -430,12 +430,17 @@ pub fn resolve_rhvoice(
 }
 
 #[cfg(target_os = "linux")]
-pub fn model_sample_rate(model: &Path) -> u32 {
+pub fn model_sample_rate(model: &Path) -> Result<u32, String> {
     let json_path = PathBuf::from(format!("{}.json", model.display()));
     fs::read_to_string(json_path)
         .ok()
         .and_then(|contents| parse_sample_rate(&contents))
-        .unwrap_or(22050)
+        .ok_or_else(|| {
+            format!(
+                "Missing or invalid sample_rate in {}. Reinstall this voice.",
+                model.display()
+            )
+        })
 }
 
 #[cfg(any(target_os = "linux", test))]

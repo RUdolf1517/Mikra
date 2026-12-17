@@ -83,25 +83,40 @@ pub unsafe fn mikra_install_voice(name: Str) -> bool {
     msg!(synth.0,c"respondsToSelector:",bool,Id=>selector)
         && msg!(synth.0,c"beginDownloadingVoice:error:",bool,Id=>id,Id=>NIL)
 }
-unsafe fn synthesizer(name: Str, rate: f32) -> Option<Owned> {
-    let cls = class(c"NSSpeechSynthesizer");
-    let voices = msg!(cls, c"availableVoices", Id);
-    let name = string(name);
-    for i in 0..msg!(voices, c"count", usize) {
-        let candidate = msg!(voices,c"objectAtIndex:",Id,usize=>i);
-        let attrs = msg!(cls,c"attributesForVoice:",Id,Id=>candidate);
-        let display = msg!(attrs,c"objectForKey:",Id,Id=>NSVoiceName);
-        if msg!(display,c"isEqualToString:",bool,Id=>name) {
-            let alloc = msg!(cls, c"alloc", Id);
-            let synth = Owned(msg!(alloc,c"initWithVoice:",Id,Id=>candidate));
-            if synth.0.is_null() {
-                return None;
-            }
-            msg!(synth.0,c"setRate:",(),f32=>rate);
-            return Some(synth);
+// Query the same API that will synthesize the text. The labels printed by
+// say can differ from NSSpeechSynthesizer names for enhanced voices.
+pub fn installed_voices() -> Vec<(String, String, String)> {
+    unsafe fn copy(value: Id) -> Option<String> {
+        let bytes = msg!(value, c"UTF8String", Str);
+        if bytes.is_null() {
+            return None;
         }
+        Some(CStr::from_ptr(bytes).to_string_lossy().into_owned())
     }
-    None
+    unsafe {
+        let _pool = Pool::new();
+        let cls = class(c"NSSpeechSynthesizer");
+        let voices = msg!(cls, c"availableVoices", Id);
+        (0..msg!(voices, c"count", usize))
+            .filter_map(|i| {
+                let candidate = msg!(voices,c"objectAtIndex:",Id,usize=>i);
+                let attrs = msg!(cls,c"attributesForVoice:",Id,Id=>candidate);
+                let name = copy(msg!(attrs,c"objectForKey:",Id,Id=>NSVoiceName))?;
+                let locale = copy(msg!(attrs,c"objectForKey:",Id,Id=>NSVoiceLocaleIdentifier))
+                    .unwrap_or_default();
+                Some((name, locale, copy(candidate)?))
+            })
+            .collect()
+    }
+}
+unsafe fn synthesizer(identifier: Str, rate: f32) -> Option<Owned> {
+    let alloc = msg!(class(c"NSSpeechSynthesizer"), c"alloc", Id);
+    let synth = Owned(msg!(alloc,c"initWithVoice:",Id,Id=>string(identifier)));
+    if synth.0.is_null() {
+        return None;
+    }
+    msg!(synth.0,c"setRate:",(),f32=>rate);
+    Some(synth)
 }
 unsafe fn wait(synth: Id, device: Option<u32>, cancel: &AtomicBool) -> i32 {
     while msg!(synth, c"isSpeaking", bool) {
@@ -136,11 +151,11 @@ pub unsafe fn mikra_synthesize_file(
     }
     wait(synth.0, None, cancel)
 }
-pub unsafe fn mikra_speak_words(
+pub unsafe fn mikra_speak_text(
     device: u32,
     voice: Str,
     rate: f32,
-    words: &[CString],
+    text: Str,
     cancel: &AtomicBool,
 ) -> i32 {
     let _pool = Pool::new();
@@ -152,23 +167,16 @@ pub unsafe fn mikra_speak_words(
     {
         return 3;
     }
-    for word in words {
-        let _pool = Pool::new();
-        if cancel.load(Ordering::Relaxed) {
-            return 1;
-        }
-        if !available(device) {
-            return 3;
-        }
-        if !msg!(synth.0,c"startSpeakingString:",bool,Id=>string(word.as_ptr())) {
-            return 4;
-        }
-        let status = wait(synth.0, Some(device), cancel);
-        if status != 0 {
-            return status;
-        }
+    if cancel.load(Ordering::Relaxed) {
+        return 1;
     }
-    0
+    if !available(device) {
+        return 3;
+    }
+    if !msg!(synth.0,c"startSpeakingString:",bool,Id=>string(text)) {
+        return 4;
+    }
+    wait(synth.0, Some(device), cancel)
 }
 fn pcm(rate: f64) -> Format {
     Format {

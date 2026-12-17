@@ -104,7 +104,11 @@ jobs:
             parecord --device="$target" --file-format=wav --rate=22050 --channels=1 --latency-msec=20 "$recording" &
             capture=$!
             sleep .4
-            cargo test --locked "$filter" -- --ignored
+            if [[ "$filter" == output-test ]]; then
+              target/release/mikra check --audio
+            else
+              cargo test --locked "$filter" -- --ignored
+            fi
             kill -INT "$capture"
             wait "$capture" || true
             python3 - "$recording" "$min_voiced" <<'PY'
@@ -117,6 +121,8 @@ jobs:
           PY
           }
 
+          capture_audio mikra_microphone output-test "$RUNNER_TEMP/mikra-cold.wav"
+          capture_audio mikra_microphone output-test "$RUNNER_TEMP/mikra-cached.wav"
           capture_audio mikra_microphone speech::tests::virtual_microphone "$RUNNER_TEMP/mikra-test.wav"
           capture_audio mikra_microphone speech::tests::typing_cue_virtual_microphone "$RUNNER_TEMP/mikra-typing.wav" 800
           test "$(pactl get-default-sink)" = mikra_monitor_test
