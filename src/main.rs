@@ -683,9 +683,9 @@ fn mikra_tick(state: *const c_void, visible: c_int) {
 }
 
 const USAGE: &str = if cfg!(target_os = "linux") {
-    "Usage: mikra [check | toggle | updates [install|open|later|skip] | languages | voices | cache | translate | typing | settings] [-i] [-h] [-V] [--check-deps]"
+    "Usage: mikra [check [--audio] | toggle | updates [install|open|later|skip] | languages | voices | cache | translate | typing | settings] [-i] [-h] [-V] [--check-deps]"
 } else {
-    "Usage: mikra [check | updates [install|open|later|skip] | languages | voices | cache | translate | typing | settings] [-i] [-h] [-V] [--check-deps]"
+    "Usage: mikra [check [--audio] | updates [install|open|later|skip] | languages | voices | cache | translate | typing | settings] [-i] [-h] [-V] [--check-deps]"
 };
 
 fn usage() -> Result<(), String> {
@@ -713,7 +713,8 @@ fn run() -> Result<(), String> {
     let rest: Vec<String> = args.collect();
 
     match first.as_str() {
-        "check" if rest.is_empty() => run_check(),
+        "check" if rest.is_empty() => run_check(false),
+        "check" if rest == ["--audio"] => run_check(true),
         "toggle" if cfg!(target_os = "linux") && rest.is_empty() => run_app(false),
         "--background" if cfg!(target_os = "linux") && rest.is_empty() => run_app(true),
         "updates" if rest.len() <= 1 => {
@@ -890,7 +891,7 @@ fn run_app(background: bool) -> Result<(), String> {
     }
 }
 
-fn run_check() -> Result<(), String> {
+fn run_check(audio: bool) -> Result<(), String> {
     let paths = Paths::resolve()?;
     #[cfg(target_os = "linux")]
     if let Some(conf_path) = upgrade_legacy_pipewire_conf(&paths) {
@@ -904,7 +905,11 @@ fn run_check() -> Result<(), String> {
     println!("Configuration:   {}", paths.config.display());
     println!("Data directory:  {}", paths.data.display());
     println!("Cache directory: {}", paths.cache.display());
-    speech.check()
+    if audio {
+        speech.test_output()
+    } else {
+        speech.check()
+    }
 }
 
 fn info() -> Result<(), String> {
@@ -930,6 +935,7 @@ fn help() {
     println!("Commands:");
     println!("  (no args)                        Run Mikra and show the panel");
     println!("  check                            Validate paths, voices and the audio target");
+    println!("  check --audio                    Send a short voice test to the configured output");
     #[cfg(target_os = "linux")]
     println!("  toggle                           Show or hide the panel");
     println!("  updates [install|open|later|skip] Check or manage release updates");
