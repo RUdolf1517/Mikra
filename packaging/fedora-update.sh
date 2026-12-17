@@ -3,12 +3,81 @@
 set -euo pipefail
 
 fail() { printf 'Mikra: %s\n' "$*" >&2; exit 1; }
-usage='Usage: mikra-fedora-update [--check | --voices]'
-if (( $# > 1 )); then fail "$usage"; fi
+usage='Usage: mikra-fedora-update [--setup | --check | --voices | --repair | --auto {enable|disable|status}]'
+bin=$HOME/.local/bin
+timer=mikra-update.timer
+# Use a subshell so the installer's rollback handler stays intact.
+enable_timer() (
+  local unit_dir stage scripts unit name
+  unit_dir=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user
+  [[ $unit_dir == /* ]] || unit_dir=$HOME/.config/systemd/user
+  [[ -f ${BASH_SOURCE[0]:-} ]] || fail 'Save the installer to a file before enabling automatic updates.'
+  systemctl --user show-environment >/dev/null || fail 'Run --auto enable from your desktop session.'
+  mkdir -p "$bin" "$unit_dir"
+  stage=$(mktemp -d "$unit_dir/.mikra.XXXXXX")
+  scripts=
+  trap 'rm -rf -- "$stage"; if [[ -n $scripts ]]; then rm -rf -- "$scripts"; fi' EXIT
+  scripts=$(mktemp -d "$bin/.mikra-scripts.XXXXXX")
+  install -m 755 "${BASH_SOURCE[0]}" "$scripts/mikra-fedora-update"
+  cat >"$scripts/mikra-fedora-auto-update" <<'WRAPPER'
+#!/usr/bin/env bash
+exec "$HOME/.local/bin/mikra-fedora-update" --auto "$@"
+WRAPPER
+  chmod 755 "$scripts/mikra-fedora-auto-update"
+  cat >"$stage/mikra-update.service" <<'UNIT'
+[Unit]
+Description=Install a newer Mikra release if available
+
+[Service]
+Type=oneshot
+ExecStart="%h/.local/bin/mikra-fedora-update"
+NoNewPrivileges=yes
+UNIT
+  cat >"$stage/$timer" <<'UNIT'
+[Unit]
+Description=Check for a newer Mikra release daily
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=45m
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+UNIT
+  for name in mikra-fedora-update mikra-fedora-auto-update; do
+    mv -fT -- "$scripts/$name" "$bin/$name"
+  done
+  for unit in mikra-update.service "$timer"; do
+    mv -fT -- "$stage/$unit" "$unit_dir/$unit"
+  done
+  systemctl --user daemon-reload
+  systemctl --user enable --now "$timer"
+  echo "Daily updates enabled. Check with $bin/mikra-fedora-update --auto status"
+)
 mode=${1:-}
+if [[ $mode == --auto ]]; then
+  [[ $# == 2 ]] || fail "$usage"
+  case $2 in
+    enable) enable_timer ;;
+    disable) systemctl --user disable --now "$timer" ;;
+    status) systemctl --user status "$timer" ;;
+    *) fail "$usage" ;;
+  esac
+  exit 0
+fi
+if (( $# > 1 )); then fail "$usage"; fi
 case $mode in
-  -h|--help) printf '%s\n' "$usage" '  --check   Compare versions without installing or writing files.' '  --voices  Install default voices after updating Mikra.'; exit 0 ;;
-  ""|--check|--voices) ;;
+  -h|--help)
+    printf '%s\n' "$usage" \
+      '  --setup   Install Fedora dependencies, Mikra, Piper voices and daily updates.' \
+      '  --check   Compare versions without installing or writing files.' \
+      '  --voices  Install default voices after updating Mikra.' \
+      '  --repair  Reinstall the release and restore missing files.' \
+      '  --auto    Manage daily updates for the current user.' \
+      '  No flag   Install or update Mikra without sudo or a timer change.'
+    exit 0 ;;
+  ""|--check|--voices|--setup|--repair) ;;
   *) fail "$usage" ;;
 esac
 # shellcheck source=/dev/null
@@ -19,11 +88,30 @@ case $(uname -m) in
   x86_64) arch=$(uname -m) ;;
   *) fail 'No release for this CPU architecture.' ;;
 esac
-for tool in curl sha256sum tar flock awk sort install mktemp ln mv; do
+if [[ $mode == --setup ]]; then
+  (( EUID != 0 )) || fail 'Run --setup as your normal desktop user. Only dnf needs sudo.'
+  [[ -f ${BASH_SOURCE[0]:-} ]] || fail 'Save the installer to a file first.'
+  command -v dnf >/dev/null || fail 'This setup requires a DNF-based Fedora installation.'
+  packages=(gtk4 gtk4-layer-shell espeak-ng pipewire-utils pipewire-pulseaudio
+            pulseaudio-utils wireplumber tar gzip util-linux)
+  if ! command -v curl >/dev/null; then packages+=(curl); fi
+  sudo dnf install -y "${packages[@]}"
+fi
+
+finish_install() {
+  if [[ $mode == --setup ]]; then
+    enable_timer
+    printf 'Run "%s/mikra" check after restarting PipeWire outside any active call.\n' "$bin"
+  fi
+  if [[ $mode == --voices || $mode == --setup ]]; then
+    "$bin/mikra" voices install || fail "Voice setup failed. Retry with $bin/mikra voices install."
+  fi
+}
+
+for tool in curl timeout sha256sum tar flock awk sort install mktemp ln mv; do
   command -v "$tool" >/dev/null || fail "Install $tool first."
 done
 
-bin=$HOME/.local/bin
 config=${XDG_CONFIG_HOME:-$HOME/.config}
 data=${XDG_DATA_HOME:-$HOME/.local/share}/mikra
 [[ $config == /* ]] || config=$HOME/.config
@@ -52,13 +140,17 @@ if [[ -L "$bin/mikra" || -d "$bin/mikra" ]]; then
   fail "Refusing to replace a symlink or directory at $bin/mikra."
 fi
 if [[ -x "$bin/mikra" ]]; then
-  installed=$("$bin/mikra" --version) || fail 'Could not identify the installed Mikra version.'
-  installed=${installed#mikra }
-  [[ $installed =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail 'Could not identify the installed Mikra version.'
-  if [[ $(printf '%s\n' "$installed" "$version" | sort -V | tail -n 1) == "$installed" ]]; then
-    printf 'Mikra %s is already up to date.\n' "$installed"
-    if [[ $mode == --voices ]]; then "$bin/mikra" voices install; fi
-    exit 0
+  if ! reported=$(timeout 10 "$bin/mikra" --version) || [[ ! $reported =~ ^mikra\ ([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+    [[ $mode == --repair ]] || fail 'Cannot identify the installed version. Use --repair to replace a broken binary.'
+  else
+    installed=${BASH_REMATCH[1]}
+    if [[ $(printf '%s\n' "$installed" "$version" | sort -V | tail -n 1) == "$installed" ]]; then
+      if [[ $installed != "$version" || ( $mode != --repair && $mode != --setup ) ]]; then
+        printf 'Mikra %s is already up to date.\n' "$installed"
+        finish_install
+        exit 0
+      fi
+    fi
   fi
 fi
 
@@ -137,7 +229,7 @@ done
 mkdir -p "$bin"
 new_binary=$(mktemp "$bin/.mikra-update.XXXXXX")
 install -m 755 "$stage/mikra" "$new_binary"
-reported=$("$new_binary" --version) || fail 'The downloaded binary cannot run. Check Fedora runtime dependencies.'
+reported=$(timeout 10 "$new_binary" --version) || fail 'The downloaded binary cannot run. Check Fedora runtime dependencies.'
 [[ $reported == "mikra $version" ]] || fail 'The downloaded binary does not match the release.'
 
 # Earlier releases shipped the same two stock dictionaries. On subsequent
@@ -187,8 +279,8 @@ mv -fT -- "$new_binary" "$bin/mikra"
 committed=1
 trap - HUP INT TERM
 if ((new_pipewire)); then
-  printf 'PipeWire setup installed. Restart PipeWire when convenient to enable the virtual microphone.\n'
+  echo 'Outside a call, run: systemctl --user restart pipewire pipewire-pulse wireplumber'
 fi
 printf 'Installed Mikra %s. A running Mikra will pick up the update on restart.\n' "$version"
 
-if [[ $mode == --voices ]]; then "$bin/mikra" voices install; fi
+finish_install

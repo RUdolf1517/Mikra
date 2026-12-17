@@ -261,7 +261,7 @@ fn model_ready(model: &Path) -> bool {
     model.is_file()
         && json.is_file()
         && fs::metadata(model).is_ok_and(|meta| meta.len() > 1024)
-        && fs::metadata(&json).is_ok_and(|meta| meta.len() > 16)
+        && model_sample_rate(model).is_ok()
 }
 
 #[cfg(target_os = "linux")]
@@ -712,10 +712,15 @@ fn ensure_rhvoice_engine(user_data: &Path) -> Result<(), String> {
 }
 
 #[cfg(target_os = "linux")]
-fn install_piper_voice(voices_dir: &Path, voice: &PiperVoice) -> Result<(), String> {
+fn install_piper_voice(
+    voices_dir: &Path,
+    voice: &PiperVoice,
+    binary: &Path,
+    force: bool,
+) -> Result<(), String> {
     let onnx = voices_dir.join(format!("{}.onnx", voice.id));
     let json = voices_dir.join(format!("{}.onnx.json", voice.id));
-    if model_ready(&onnx) {
+    if !force && model_ready(&onnx) && crate::speech::check_model(binary, &onnx).is_ok() {
         println!("{} ({}): already installed", voice.alias, voice.id);
         return Ok(());
     }
@@ -727,8 +732,40 @@ fn install_piper_voice(voices_dir: &Path, voice: &PiperVoice) -> Result<(), Stri
         "Downloading neural voice {} ({}, ~60 MB)...",
         voice.alias, voice.id
     );
-    download_to(&format!("{base}.onnx.json"), &json)?;
-    download_to(&format!("{base}.onnx"), &onnx)?;
+    fs::create_dir_all(voices_dir).map_err(|e| e.to_string())?;
+    let stage = voices_dir.join(format!(".{}-{}", voice.id, std::process::id()));
+    fs::create_dir(&stage).map_err(|e| format!("{}: {e}", stage.display()))?;
+    let result = (|| -> Result<(), String> {
+        let model = stage.join("voice.onnx");
+        let config = stage.join("voice.onnx.json");
+        download_to(&format!("{base}.onnx.json"), &config)?;
+        model_sample_rate(&model)?;
+        download_to(&format!("{base}.onnx"), &model)?;
+        if !model_ready(&model) {
+            return Err("Incomplete Piper download.".into());
+        }
+        crate::speech::check_model(binary, &model)?;
+        let backup = stage.join("previous.json");
+        let had_config = json.try_exists().map_err(|e| e.to_string())?;
+        if had_config {
+            fs::hard_link(&json, &backup).map_err(|e| e.to_string())?;
+        }
+        fs::rename(config, &json).map_err(|e| e.to_string())?;
+        if let Err(e) = fs::rename(model, &onnx) {
+            let rollback = if had_config {
+                fs::rename(&backup, &json)
+            } else {
+                fs::remove_file(&json)
+            };
+            rollback.map_err(|err| format!("{e}. Cannot restore {}: {err}", json.display()))?;
+            return Err(e.to_string());
+        }
+        Ok(())
+    })();
+    if result.is_ok() || !stage.join("previous.json").exists() {
+        let _ = fs::remove_dir_all(&stage);
+    }
+    result?;
     println!("{} ({}): installed", voice.alias, voice.id);
     Ok(())
 }
@@ -779,6 +816,8 @@ enum InstallTarget {
 #[cfg(target_os = "linux")]
 fn install(names: &[&str]) -> Result<(), String> {
     let user_data = Paths::user_data().ok_or("HOME is unset")?;
+    let force = names.first() == Some(&"--force");
+    let names = names.strip_prefix(&["--force"]).unwrap_or(names);
     let mut expanded: Vec<&str> = Vec::new();
     if names.is_empty() {
         expanded.extend(["dmitri", "ryan"]);
@@ -804,6 +843,9 @@ fn install(names: &[&str]) -> Result<(), String> {
             .iter()
             .find(|voice| voice.alias.eq_ignore_ascii_case(name))
         {
+            if force {
+                return Err("--force is supported for Piper voices only.".into());
+            }
             plan.push(InstallTarget::Rhvoice(voice));
         } else {
             let known: Vec<&str> = PIPER_VOICES
@@ -835,7 +877,12 @@ fn install(names: &[&str]) -> Result<(), String> {
     let mut installed_rhvoice = false;
     for target in plan {
         match target {
-            InstallTarget::Piper(voice) => install_piper_voice(&voices_dir, voice)?,
+            InstallTarget::Piper(voice) => install_piper_voice(
+                &voices_dir,
+                voice,
+                &find_piper_binary(Some(&user_data)).ok_or("Missing Piper engine")?,
+                force,
+            )?,
             InstallTarget::Rhvoice(voice) => {
                 install_rhvoice_voice(&user_data, voice)?;
                 installed_rhvoice = true;

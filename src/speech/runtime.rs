@@ -153,11 +153,26 @@ impl Runtime {
                 .position(|(key, _)| key == &id)
                 .and_then(|i| idle.remove(i))
         };
+        let reused = existing.is_some();
         let mut proc = match existing {
             Some((_, proc)) => proc,
             None => Process::spawn(&mut command, "Piper", true)?,
         };
-        let data = proc.wav(line, cancel)?;
+        // An idle child can exit between requests, even after a liveness check.
+        // No samples have reached the player yet, so one replay is safe.
+        let started = Instant::now();
+        let data = match proc.wav(line, cancel) {
+            Err(_)
+                if reused
+                    && !cancel.load(std::sync::atomic::Ordering::Relaxed)
+                    && started.elapsed() < super::process::WAV_TIMEOUT =>
+            {
+                drop(proc);
+                proc = Process::spawn(&mut command, "Piper", true)?;
+                proc.wav(line, cancel)?
+            }
+            result => result?,
+        };
         let mut samples = &data[..];
         if super::wav_rate(&mut samples, "Piper")? != Some(rate) {
             return Err("Piper sample rate differs from model configuration.".into());
@@ -201,6 +216,28 @@ impl Runtime {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn restarts_a_one_shot_engine() {
+        let root = std::env::temp_dir().join(format!("mikra-restart-{}", std::process::id()));
+        let cache = Cache::new(root.clone(), 2);
+        let path = cache.entry_path("v", "en", "175", false, "one");
+        cache.store_wav_pcm(&path, 22050, &[4; 8192]).unwrap();
+        let rt = Runtime::new(0);
+        for _ in 0..2 {
+            let mut cmd = Command::new("sh");
+            cmd.args(["-c", r#"read -r line && cat "$1""#, "speaker"])
+                .arg(&path);
+            rt.piper(
+                "voice".into(),
+                cmd,
+                "test\n",
+                22050,
+                &AtomicBool::new(false),
+            )
+            .unwrap();
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
     #[test]
     fn memory_is_bounded_and_clear_invalidates_hits() {
         let root = std::env::temp_dir().join(format!("mikra-memory-{}", std::process::id()));
