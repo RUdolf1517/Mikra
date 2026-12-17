@@ -227,7 +227,7 @@ fn list() -> Result<(), String> {
 pub fn find_piper_binary(user_data: Option<&Path>) -> Option<PathBuf> {
     if let Some(dir) = user_data {
         let bundled = dir.join("piper/piper");
-        if bundled.is_file() {
+        if is_executable(&bundled) {
             return Some(bundled);
         }
     }
@@ -235,13 +235,16 @@ pub fn find_piper_binary(user_data: Option<&Path>) -> Option<PathBuf> {
 }
 
 #[cfg(target_os = "linux")]
-fn executable(name: &str) -> Option<PathBuf> {
+fn is_executable(path: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
+    fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+
+#[cfg(target_os = "linux")]
+fn executable(name: &str) -> Option<PathBuf> {
     std::env::split_paths(&std::env::var_os("PATH")?)
         .map(|dir| dir.join(name))
-        .find(|path| {
-            fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-        })
+        .find(|path| is_executable(path))
 }
 
 #[cfg(target_os = "linux")]
@@ -633,8 +636,17 @@ fn extract_github_archive(url: &str, destination: &Path) -> Result<(), String> {
 
 #[cfg(target_os = "linux")]
 fn ensure_piper_engine(user_data: &Path) -> Result<(), String> {
-    if find_piper_binary(Some(user_data)).is_some() {
-        return Ok(());
+    let dest = user_data.join("piper");
+    if let Some(binary) = find_piper_binary(Some(user_data)) {
+        if crate::speech::piper_works(&binary) {
+            return Ok(());
+        }
+    }
+    if dest.is_symlink() || (dest.exists() && !dest.is_dir()) {
+        return Err(format!(
+            "Cannot replace {}. Repair the Piper path manually.",
+            dest.display()
+        ));
     }
     let archive = match std::env::consts::ARCH {
         "x86_64" => "piper_linux_x86_64.tar.gz",
@@ -647,26 +659,41 @@ fn ensure_piper_engine(user_data: &Path) -> Result<(), String> {
     };
     let url = format!("https://github.com/rhasspy/piper/releases/download/2023.11.14-2/{archive}");
     fs::create_dir_all(user_data).map_err(|error| format!("{}: {error}", user_data.display()))?;
-    let tarball = user_data.join(format!("piper-{}.tar.gz", std::process::id()));
-    println!("Downloading Piper neural speech engine (~26 MB)...");
-    download_to(&url, &tarball)?;
-
-    let extract = Command::new("tar")
-        .arg("-xzf")
-        .arg(&tarball)
-        .arg("-C")
-        .arg(user_data)
-        .status();
-    let _ = fs::remove_file(&tarball);
-    match extract {
-        Ok(status) if status.success() && user_data.join("piper/piper").is_file() => {
-            let dir = user_data.join("piper");
-            println!("Piper engine installed in {}", dir.display());
-            Ok(())
+    let stage = user_data.join(format!(".piper-install-{}", std::process::id()));
+    fs::create_dir(&stage).map_err(|e| format!("{}: {e}", stage.display()))?;
+    let result = (|| -> Result<(), String> {
+        let candidate = stage.join("engine");
+        println!("Downloading Piper neural speech engine (~26 MB)...");
+        extract_github_archive(&url, &candidate)?;
+        if !crate::speech::piper_works(&candidate.join("piper")) {
+            return Err("Downloaded Piper failed its startup check.".into());
         }
-        Ok(status) => Err(format!("Extracting Piper archive failed ({status}).")),
-        Err(error) => Err(format!("Could not run tar: {error}")),
-    }
+
+        // Keep the entire old engine (including any local additions) outside
+        // staging. Never overwrite an earlier recovery copy.
+        let backup = user_data.join(format!("piper-backup-{}", std::process::id()));
+        let replacing = dest.try_exists().map_err(|e| e.to_string())?;
+        if replacing {
+            fs::create_dir(&backup).map_err(|e| format!("{}: {e}", backup.display()))?;
+            fs::rename(&dest, backup.join("piper")).map_err(|e| e.to_string())?;
+        }
+        if let Err(e) = fs::rename(&candidate, &dest) {
+            if replacing {
+                fs::rename(backup.join("piper"), &dest).map_err(|err| {
+                    format!("{e}. Restore Piper from {}: {err}", backup.display())
+                })?;
+                let _ = fs::remove_dir(&backup);
+            }
+            return Err(e.to_string());
+        }
+        if replacing {
+            println!("Previous Piper saved in {}", backup.display());
+        }
+        println!("Piper engine installed in {}", dest.display());
+        Ok(())
+    })();
+    let _ = fs::remove_dir_all(&stage);
+    result
 }
 
 #[cfg(target_os = "linux")]

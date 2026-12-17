@@ -757,17 +757,37 @@ impl LinuxEngine {
 }
 
 #[cfg(target_os = "linux")]
+pub(crate) fn piper_works(binary: &Path) -> bool {
+    let mut command = piper_command(binary);
+    command.arg("--version");
+    run(
+        &mut command,
+        "Piper",
+        &[],
+        Duration::from_secs(5),
+        &AtomicBool::new(false),
+    )
+    .is_ok_and(|version| !version.trim_ascii().is_empty())
+}
+
+#[cfg(target_os = "linux")]
+fn piper_audio(wav: Vec<u8>, rate: u32) -> Result<Audio, String> {
+    let audio = Audio::wav(wav, "Piper", false)?;
+    if audio.rate != rate {
+        return Err("Piper sample rate differs from model configuration.".into());
+    }
+    Ok(audio)
+}
+
+#[cfg(target_os = "linux")]
 pub(crate) fn check_model(binary: &Path, model: &Path) -> Result<(), String> {
     let rate = voices::model_sample_rate(model)?;
     let mut command = piper_command(binary);
     command.args(["-q", "-m"]).arg(model).args(["-f", "-"]);
     let mut child = process::Process::spawn(&mut command, "Piper", true)?;
-    let wav = child.wav("123.\n", &AtomicBool::new(false))?;
-    let audio = Audio::wav(wav, "Piper", false)?;
-    if audio.rate != rate {
-        return Err("Piper sample rate differs from model configuration.".into());
-    }
-    Ok(())
+    let deadline = std::time::Instant::now() + process::WAV_TIMEOUT;
+    let wav = child.wav("123.\n", &AtomicBool::new(false), deadline)?;
+    piper_audio(wav, rate).map(|_| ())
 }
 
 #[cfg(target_os = "linux")]

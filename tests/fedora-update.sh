@@ -128,7 +128,7 @@ cat >"$releases/$pkg/mikra" <<'MOCK'
 #!/bin/sh
 case "$*" in
   --version) echo mikra 0.6.0 ;;
-  "voices install") echo voices >>"$HOME/voices.log" ;;
+  "voices install") [ -z "$FAIL_VOICE" ] || exit 1; echo voices >>"$HOME/voices.log" ;;
   *) exit 1 ;;
 esac
 MOCK
@@ -143,6 +143,29 @@ if grep -q restart "$HOME/systemctl.log"; then exit 1; fi
 test -x "$bin/mikra-fedora-update"
 "$bin/mikra-fedora-update" --auto status
 "$bin/mikra-fedora-auto-update" disable
+# User services and voice downloads should fail independently.
+(
+  other_home="$root/no manager"
+  mkdir -p "$other_home"
+  cp "$root/tools/systemctl" "$root/systemctl.good"
+  printf '#!/bin/sh\nexit 1\n' >"$root/tools/systemctl"
+  if HOME="$other_home" bash "$root/bootstrap" --setup >"$root/log" 2>&1; then exit 1; fi
+  grep -q 'Timer not enabled' "$root/log"
+  grep -qx voices "$other_home/voices.log"
+  cp "$root/systemctl.good" "$root/tools/systemctl"
+  if FAIL_VOICE=1 HOME="$other_home" bash "$root/bootstrap" --setup >"$root/log" 2>&1; then exit 1; fi
+  grep -q 'Voice setup failed' "$root/log"
+  grep -qx -- '--user enable --now mikra-update.timer' "$other_home/systemctl.log"
+)
+dict=$XDG_DATA_HOME/mikra/en.txt
+mv "$dict" "$root/local-en"
+ln -s "$root/missing" "$dict"
+if "$bin/mikra-fedora-update" --repair >"$root/log" 2>&1; then exit 1; fi
+grep -Fq "Broken link: $dict" "$root/log"
+[[ -L $dict && ! -e $root/missing ]]
+ln -sfn "$root/local-en" "$dict"
+"$bin/mikra-fedora-update" --repair
+[[ -L $dict && -r $dict ]]
 rm "$XDG_DATA_HOME/mikra/en.txt"
 echo local >"$XDG_DATA_HOME/mikra/phrases.txt"
 "$bin/mikra-fedora-update" --repair

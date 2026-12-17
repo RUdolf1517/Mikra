@@ -12,7 +12,7 @@ enable_timer() (
   unit_dir=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user
   [[ $unit_dir == /* ]] || unit_dir=$HOME/.config/systemd/user
   [[ -f ${BASH_SOURCE[0]:-} ]] || fail 'Save the installer to a file before enabling automatic updates.'
-  systemctl --user show-environment >/dev/null || fail 'Run --auto enable from your desktop session.'
+  systemctl --user show-environment >/dev/null || fail "Timer not enabled. Run bash \"${BASH_SOURCE[0]}\" --auto enable from your desktop session."
   mkdir -p "$bin" "$unit_dir"
   stage=$(mktemp -d "$unit_dir/.mikra.XXXXXX")
   scripts=
@@ -99,13 +99,20 @@ if [[ $mode == --setup ]]; then
 fi
 
 finish_install() {
-  if [[ $mode == --setup ]]; then
-    enable_timer
-    printf 'Run "%s/mikra" check after restarting PipeWire outside any active call.\n' "$bin"
-  fi
+  local result=0
   if [[ $mode == --voices || $mode == --setup ]]; then
-    "$bin/mikra" voices install || fail "Voice setup failed. Retry with $bin/mikra voices install."
+    if ! "$bin/mikra" voices install; then
+      printf 'Voice setup failed. Retry with "%s/mikra" voices install.\n' "$bin" >&2
+      result=1
+    fi
   fi
+  if [[ $mode == --setup ]]; then
+    printf 'Run "%s/mikra" check after restarting PipeWire outside any active call.\n' "$bin"
+    # Run after voice setup, even when a download failed. A missing user
+    # manager must not prevent the independent voice installation.
+    enable_timer
+  fi
+  return "$result"
 }
 
 for tool in curl timeout sha256sum tar flock awk sort install mktemp ln mv; do
@@ -235,6 +242,16 @@ reported=$(timeout 10 "$new_binary" --version) || fail 'The downloaded binary ca
 # Earlier releases shipped the same two stock dictionaries. On subsequent
 # updates compare with the manifest of the last successful installation.
 mkdir -p "$data" "$config/mikra" "$config/pipewire/pipewire.conf.d"
+# Never replace a user link or silently leave an unusable installation.
+pipewire=$config/pipewire/pipewire.conf.d/90-mikra.conf
+for path in "$data"/{en,ru,phrases}.txt "$config/mikra/config.conf" "$pipewire"; do
+  if [[ -L $path && ! -e $path ]]; then
+    fail "Broken link: $path. Fix its target or remove the link, then rerun --repair."
+  fi
+  if [[ -e $path && ( ! -f $path || ! -r $path ) ]]; then
+    fail "Expected a readable file: $path. Fix the path and rerun --repair."
+  fi
+done
 manifest=$data/.mikra-base-sha256
 for name in en.txt ru.txt; do
   [[ -s "$stage/data/$name" ]] || fail "Empty dictionary: $name"
@@ -263,7 +280,6 @@ prepare_missing() {
 }
 prepare_missing "$stage/data/phrases.txt" "$data/phrases.txt"
 prepare_missing "$stage/packaging/config.conf" "$config/mikra/config.conf"
-pipewire=$config/pipewire/pipewire.conf.d/90-mikra.conf
 new_pipewire=0
 if [[ ! -e "$pipewire" && ! -L "$pipewire" ]]; then
   prepare "$stage/packaging/mikra.pipewire.conf" "$pipewire"

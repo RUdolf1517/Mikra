@@ -110,9 +110,19 @@ pub fn verify(play: impl FnOnce(&mut Vec<f32>) -> Result<(), String>) -> Result<
         stop.store(true, Ordering::Relaxed);
         let detected = capture.join().map_err(|_| "Audio probe failed.")?;
         result?;
+        let pcm = detected?;
+        // Search all four 5 ms phases of the 20 ms frames. Recording and
+        // playback start independently, so their frame edges rarely align.
         let mut received = Vec::new();
-        levels(&mut received, &detected?, 48000);
-        if !matches_speech(&reference, &received) {
+        let matched = (0..4).any(|phase| {
+            let Some(samples) = pcm.get(phase * 240 * 2..) else {
+                return false;
+            };
+            received.clear();
+            levels(&mut received, samples, 48000);
+            matches_speech(&reference, &received)
+        });
+        if !matched {
             return Err("Test speech not detected on Mikra Microphone. Check mute, volume and PipeWire links with mikra check.".into());
         }
         println!("Detected audio on Mikra Microphone.");

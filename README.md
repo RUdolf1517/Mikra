@@ -150,6 +150,11 @@ use `bash packaging/fedora-update.sh` from a checkout.
 journalctl --user -u mikra-update.service -n 40
 ```
 
+Voice installation and timer activation run independently. If one fails,
+`--setup` returns an error and prints the command to retry that step.
+`--repair` preserves working symlinks. If a link is broken, fix its target
+or remove the link and run `--repair` again to restore the stock file.
+
 The timer runs without sudo and skips the voice downloads. It works independently
 of in-app notifications. Run the latest downloaded script with `--auto enable`
 to refresh the timer and its updater. Restart Mikra to use the new binary.
@@ -245,6 +250,11 @@ mikra voices install --force dmitri  # Fedora: replace a damaged Piper model aft
 mikra voices install yuriy bdl   # Fedora: compact synthetic RHVoice voices (Yuriy + Bdl)
 mikra voices install denis       # download a specific voice by name
 ```
+
+On Fedora, `mikra voices install dmitri` also checks that Piper starts.
+If the bundled engine fails this check, Mikra tests the replacement before
+switching and prints the backup path of the old engine. Use `--force` to
+download a fresh copy of the voice model even if it passes the synthesis test.
 
 On macOS the download runs through the system speech daemon in the background (or opens **System Settings → Accessibility → Spoken Content** if automatic download is unavailable). On Fedora, `mikra voices install` downloads standalone speech engines and voice packs into `~/.local/share/mikra/` so speech runs completely offline.
 

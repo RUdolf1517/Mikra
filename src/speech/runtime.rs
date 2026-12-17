@@ -153,31 +153,28 @@ impl Runtime {
                 .position(|(key, _)| key == &id)
                 .and_then(|i| idle.remove(i))
         };
-        let reused = existing.is_some();
         let mut proc = match existing {
             Some((_, proc)) => proc,
             None => Process::spawn(&mut command, "Piper", true)?,
         };
-        // An idle child can exit between requests, even after a liveness check.
-        // No samples have reached the player yet, so one replay is safe.
-        let started = Instant::now();
-        let data = match proc.wav(line, cancel) {
+        // A worker can exit between requests or return a silent WAV.
+        // Retry once before playback, sharing the initial timeout.
+        let deadline = Instant::now() + super::process::WAV_TIMEOUT;
+        let render = |child: &mut Process| {
+            let data = child.wav(line, cancel, deadline)?;
+            super::piper_audio(data, rate)
+        };
+        let audio = match render(&mut proc) {
             Err(_)
-                if reused
-                    && !cancel.load(std::sync::atomic::Ordering::Relaxed)
-                    && started.elapsed() < super::process::WAV_TIMEOUT =>
+                if !cancel.load(std::sync::atomic::Ordering::Relaxed)
+                    && Instant::now() < deadline =>
             {
                 drop(proc);
                 proc = Process::spawn(&mut command, "Piper", true)?;
-                proc.wav(line, cancel)?
+                render(&mut proc)?
             }
             result => result?,
         };
-        let mut samples = &data[..];
-        if super::wav_rate(&mut samples, "Piper")? != Some(rate) {
-            return Err("Piper sample rate differs from model configuration.".into());
-        }
-        let audio = Audio::checked(rate, samples.to_vec(), "Piper")?;
         let mut idle = self.idle.lock().unwrap();
         idle.retain(|(key, _)| key != &id);
         idle.push_back((id, proc));
