@@ -113,7 +113,10 @@ configured language without playing it and checks the virtual microphone
 route and mute state. Run `mikra check --audio` outside a live call to send
 a spoken test to the selected device. In automatic mode this sends Russian
 and English separately. Watch the input meter in your calling app to check
-reception. Use F3 in the panel for local monitoring.
+reception. With the default Fedora setup, the test also checks the signal from
+`mikra_microphone` in memory. It never saves the recording. Keep other audio
+off that source during the test. Custom sinks and macOS require a manual meter
+check. Use F3 in the panel for local monitoring.
 
 If automatic Piper or RHVoice synthesis fails, Mikra tries eSpeak NG for
 that utterance and prints the error to the terminal. An explicitly selected
@@ -206,7 +209,7 @@ Run `mikra check` to validate the paths, voices, and audio target. On macOS, `sa
 | F5 | Convert the entire draft, keeping its language prefix |
 | Cmd+, (macOS) / Ctrl+, (Fedora) | Open settings (the configuration file) |
 
-Mikra synthesizes phrases with their punctuation. On Fedora, long drafts are split into sections of up to 320 characters to bound the audio buffer. The panel closes when speech starts. A new submission interrupts the previous one. An audio error reopens the panel and preserves the draft.
+Mikra synthesizes phrases with their punctuation. Automatic language selection switches voices between words in different scripts. An explicit language keeps one voice. Long drafts split at sentence or word boundaries. On Fedora, Mikra prepares the next part during playback and shares one player across adjacent parts at the same sample rate. It keeps up to two Piper processes ready and releases them on exit or configuration reload. The panel closes when speech starts. A new submission interrupts the previous one. An audio error reopens the panel and preserves the draft.
 
 On Mac keyboards with media keys, use `Fn+F3` to toggle monitoring.
 
@@ -240,7 +243,9 @@ On macOS the download runs through the system speech daemon in the background (o
 
 **Language prefix and translation (`>code`).** Start an input with `>ru`, `>en`, `>he`, `>de`, `>es`, or `>fr` (for example `>en Привет!` or `>de Hallo`) to speak in that target language without ever reading the prefix aloud. Only a `>` at the start of the line acts as a prefix; `>` inside regular text is spoken normally. If the text is already in the target language, Mikra speaks it directly offline. To translate across languages over HTTPS, opt in explicitly with `mikra translate enable` (or set `translate = true` in `config.conf`): Mikra previews the target language and translated text in the panel so you can press `Tab` to edit the translation or `Enter` to speak it, and keeps the draft open with an explanation if a language code, voice, network request, or audio target is unavailable.
 
-**Speech cache.** Mikra caches synthesized utterances in `$XDG_CACHE_HOME/mikra` (default `~/.cache/mikra`) keyed by text, voice/engine, language, speech `rate`, and `robotic` mode, so repeated words, saved phrases, and triggers play back immediately without re-synthesizing or using stale audio after settings change. Set `cache_mb` (default `64`, `0` disables caching) to bound disk usage with automatic eviction of older entries, set `cache_warmup = true` to pre-synthesize `phrases.txt`, `phrase.*`, and `trigger.*` in the background on startup, or manage the cache from the CLI with `mikra cache`, `mikra cache warm`, and `mikra cache clear`.
+**Speech cache.** On Fedora, up to 8 MiB of recent PCM data stays in memory within the configured cache size. A background worker saves new entries on disk. Set `cache_mb = 0` to disable both audio caches. The voice models themselves use separate memory.
+
+ Mikra caches synthesized utterances in `$XDG_CACHE_HOME/mikra` (default `~/.cache/mikra`) keyed by text, voice/engine, language, speech `rate`, and `robotic` mode, so repeated words, saved phrases, and triggers play back immediately without re-synthesizing or using stale audio after settings change. Set `cache_mb` (default `64`, `0` disables caching) to bound disk usage with automatic eviction of older entries, set `cache_warmup = true` to pre-synthesize `phrases.txt`, `phrase.*`, and `trigger.*` in the background on startup, or manage the cache from the CLI with `mikra cache`, `mikra cache warm`, and `mikra cache clear`.
 
 **Monitoring.** Press `F3` to hear the virtual microphone through your current system playback device. On macOS, allow microphone access when prompted. On Fedora, monitoring uses `Mikra Microphone` and requires the `mikra_sink` audio target. Choose headphones or speakers as the system output. Monitoring is off at launch unless you set `monitor_on_start = true`.
 

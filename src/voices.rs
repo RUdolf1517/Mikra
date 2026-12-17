@@ -231,14 +231,17 @@ pub fn find_piper_binary(user_data: Option<&Path>) -> Option<PathBuf> {
             return Some(bundled);
         }
     }
-    if Command::new("piper")
-        .arg("--version")
-        .output()
-        .is_ok_and(|output| output.status.success())
-    {
-        return Some(PathBuf::from("piper"));
-    }
-    None
+    executable("piper")
+}
+
+#[cfg(target_os = "linux")]
+fn executable(name: &str) -> Option<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    std::env::split_paths(&std::env::var_os("PATH")?)
+        .map(|dir| dir.join(name))
+        .find(|path| {
+            fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        })
 }
 
 #[cfg(target_os = "linux")]
@@ -249,16 +252,7 @@ pub fn find_rhvoice_binary(user_data: Option<&Path>) -> Option<PathBuf> {
             return Some(bundled);
         }
     }
-    for candidate in ["RHVoice-test", "rhvoice.test"] {
-        if Command::new(candidate)
-            .arg("--version")
-            .output()
-            .is_ok_and(|output| output.status.success())
-        {
-            return Some(PathBuf::from(candidate));
-        }
-    }
-    None
+    executable("RHVoice-test").or_else(|| executable("rhvoice.test"))
 }
 
 #[cfg(target_os = "linux")]

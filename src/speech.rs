@@ -1,3 +1,9 @@
+mod segments;
+use segments::segments;
+#[cfg(target_os = "linux")]
+mod output;
+#[cfg(target_os = "linux")]
+mod runtime;
 use crate::{
     cache::Cache,
     config::{Config, Language, Paths},
@@ -35,6 +41,8 @@ pub struct Speech {
     robotic: bool,
     #[cfg(target_os = "linux")]
     user_data: Option<PathBuf>,
+    #[cfg(target_os = "linux")]
+    runtime: Arc<runtime::Runtime>,
 }
 
 pub struct Job {
@@ -142,14 +150,20 @@ impl Speech {
             robotic: config.robotic,
             #[cfg(target_os = "linux")]
             user_data: Paths::user_data(),
+            #[cfg(target_os = "linux")]
+            runtime: Arc::new(runtime::Runtime::new(config.cache_mb)),
         }
     }
 
-    fn detect_language(&self, text: &str) -> Language {
-        match self.language {
-            Language::Auto => detect_auto_language(text),
-            language => language,
+    fn warm_phrase(&self, text: &str, cancel: &AtomicBool) -> Result<bool, String> {
+        let mut wrote = false;
+        for (language, part) in segments(text, self.language) {
+            if cancel.load(Ordering::Relaxed) {
+                return Err("Speech cancelled".into());
+            }
+            wrote |= self.warm_one(language, part, cancel)?;
         }
+        Ok(wrote)
     }
 
     fn requested_voice(&self, language: Language) -> &str {
@@ -171,11 +185,22 @@ impl Speech {
         let mut errors = Vec::new();
         for &language in languages {
             println!("Sending {} speech to {}…", language.code(), self.device);
-            if let Err(error) = self.play(
-                sample_text(language),
-                Some(language),
-                &AtomicBool::new(false),
-            ) {
+            let play = || {
+                self.play(
+                    sample_text(language),
+                    Some(language),
+                    &AtomicBool::new(false),
+                )
+            };
+            #[cfg(target_os = "linux")]
+            let result = if self.device == "mikra_sink" {
+                output::verify(play)
+            } else {
+                play()
+            };
+            #[cfg(target_os = "macos")]
+            let result = play();
+            if let Err(error) = result {
                 errors.push(format!("{}: {error}", language.code()));
             }
         }
@@ -395,7 +420,7 @@ impl Speech {
         let cancel = AtomicBool::new(false);
         let mut warmed = 0usize;
         for text in texts {
-            if self.warm_one(self.detect_language(text), text, &cancel)? {
+            if self.warm_phrase(text, &cancel)? {
                 warmed += 1;
             }
         }
@@ -416,33 +441,11 @@ impl Speech {
                     if worker_cancel.load(Ordering::Relaxed) {
                         break;
                     }
-                    let _ = speech.warm_one(speech.detect_language(&text), &text, &worker_cancel);
+                    let _ = speech.warm_phrase(&text, &worker_cancel);
                 }
             })
             .ok()?;
         Some(cancel)
-    }
-}
-
-fn detect_auto_language(text: &str) -> Language {
-    let mut ru = 0;
-    let mut en = 0;
-    let mut he = 0;
-    for character in text.chars().filter(|character| character.is_alphabetic()) {
-        if is_hebrew(character) {
-            he += 1;
-        } else if is_cyrillic(character) {
-            ru += 1;
-        } else {
-            en += 1;
-        }
-    }
-    if he > ru && he > en {
-        Language::He
-    } else if ru > en {
-        Language::Ru
-    } else {
-        Language::En
     }
 }
 
@@ -583,6 +586,7 @@ impl Speech {
             return Err(match status {
                 1 => "Speech cancelled".into(),
                 2 => format!("Could not initialize voice {voice:?}."),
+                5 => "Speech synthesis timed out.".into(),
                 _ => "Could not synthesize speech to cache.".into(),
             });
         }
@@ -613,7 +617,22 @@ impl Speech {
         cancel: &AtomicBool,
     ) -> Result<(), String> {
         let device = self.output_id()?;
-        let language = forced.unwrap_or_else(|| self.detect_language(text));
+        for (language, part) in segments(text, forced.unwrap_or(self.language)) {
+            if cancel.load(Ordering::Relaxed) {
+                return Err("Speech cancelled".into());
+            }
+            self.play_part(device, part, language, cancel)?;
+        }
+        Ok(())
+    }
+
+    fn play_part(
+        &self,
+        device: u32,
+        text: &str,
+        language: Language,
+        cancel: &AtomicBool,
+    ) -> Result<(), String> {
         let voice_name = self.voice(language)?;
         let cache_dest = self.cache_entry(&voice_name, language, text);
 
@@ -624,6 +643,11 @@ impl Speech {
                     let result = self.synthesize_to_cache(&voice_name, text, dest, cancel);
                     if cancel.load(Ordering::Relaxed) {
                         return Err("Speech cancelled".into());
+                    }
+                    if let Err(error) = &result {
+                        if error == "Speech synthesis timed out." {
+                            return Err(error.clone());
+                        }
                     }
                     result.ok().and_then(|_| self.cache.lookup(dest))
                 }
@@ -665,6 +689,7 @@ impl Speech {
                 voice.to_string_lossy()
             )),
             3 => Err("The selected audio output is unavailable.".into()),
+            5 => Err("Speech synthesis timed out.".into()),
             _ => Err("The speech engine could not read the text.".into()),
         }
     }
@@ -718,9 +743,12 @@ impl LinuxEngine {
                 )
             }
             Self::Rhvoice {
-                profile, data_dir, ..
+                profile,
+                data_dir,
+                binary,
             } => format!(
-                "rhvoice:{profile}:{}",
+                "rhvoice:{profile}:{:?}:{}",
+                runtime::rhvoice_stamp(binary, data_dir.as_deref(), profile),
                 data_dir
                     .as_deref()
                     .and_then(|path| path.to_str())
@@ -887,7 +915,7 @@ impl Speech {
                 "0.12",
             ]);
         }
-        command.arg("--output-raw");
+        command.args(["-f", "-"]);
         command
     }
 
@@ -920,12 +948,19 @@ impl Speech {
         text: &str,
         cancel: &AtomicBool,
     ) -> Result<Audio, String> {
-        let (mut command, label, rate) = match engine {
-            LinuxEngine::Piper { binary, model } => (
-                self.build_piper_synth(binary, model),
-                "Piper",
-                Some(voices::model_sample_rate(model)?),
-            ),
+        let mut line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        line.push('\n');
+        let (mut command, label) = match engine {
+            LinuxEngine::Piper { binary, model } => {
+                let expected = voices::model_sample_rate(model)?;
+                return self.runtime.piper(
+                    engine.cache_id(),
+                    self.build_piper_synth(binary, model),
+                    &line,
+                    expected,
+                    cancel,
+                );
+            }
             LinuxEngine::Rhvoice {
                 binary,
                 profile,
@@ -933,12 +968,9 @@ impl Speech {
             } => (
                 self.build_rhvoice_synth(binary, profile, data_dir.as_deref()),
                 "RHVoice",
-                None,
             ),
-            LinuxEngine::Espeak { voice } => (self.build_espeak_synth(voice), "eSpeak NG", None),
+            LinuxEngine::Espeak { voice } => (self.build_espeak_synth(voice), "eSpeak NG"),
         };
-        let mut line = text.split_whitespace().collect::<Vec<_>>().join(" ");
-        line.push('\n');
         let bytes = run(
             &mut command,
             label,
@@ -946,20 +978,24 @@ impl Speech {
             Duration::from_secs(30),
             cancel,
         )?;
-        match rate {
-            Some(rate) => Audio::checked(rate, bytes, label),
-            None => Audio::wav(bytes, label, false),
-        }
+        Audio::wav(bytes, label, false)
     }
 
     fn cached(&self, destination: &Path) -> Option<Audio> {
-        let path = self.cache.lookup(destination)?;
+        let path = destination.to_owned();
+        if let Some(hit) = self.runtime.recall(&path) {
+            return Some(hit);
+        }
+        let path = self.cache.lookup(&path)?;
         let file = fs::File::open(&path).ok()?;
         let mut bytes = Vec::new();
-        file.take(MAX_ENTRY_BYTES as u64 + 45)
+        (&file)
+            .take(MAX_ENTRY_BYTES as u64 + 45)
             .read_to_end(&mut bytes)
             .ok()?;
-        Audio::wav(bytes, "Cached speech", true).ok()
+        let audio = Audio::wav(bytes, "Cached speech", true).ok()?;
+        self.runtime.remember(&path, &audio, &file.metadata().ok()?);
+        Some(audio)
     }
 
     fn warm_one(
@@ -980,40 +1016,20 @@ impl Speech {
         Ok(dest.is_file())
     }
 
-    fn render(&self, language: Language, text: &str, cancel: &AtomicBool) -> Result<Audio, String> {
-        let engine = self.engine(language)?;
-        let dest = self.cache_entry(&engine, language, text);
+    fn render(
+        &self,
+        engine: &LinuxEngine,
+        language: Language,
+        text: &str,
+        cancel: &AtomicBool,
+    ) -> Result<Audio, String> {
+        let dest = self.cache_entry(engine, language, text);
         if let Some(hit) = dest.as_deref().and_then(|path| self.cached(path)) {
             return Ok(hit);
         }
-        let audio = match self.synthesize(&engine, text, cancel) {
-            Ok(audio) => audio,
-            Err(error)
-                if self.requested_voice(language).is_empty()
-                    && !matches!(engine, LinuxEngine::Espeak { .. })
-                    && !cancel.load(Ordering::Relaxed) =>
-            {
-                eprintln!("Mikra: {error}. Using eSpeak NG for this utterance.");
-                let voice = if language == Language::En {
-                    "en-us"
-                } else {
-                    language.code()
-                };
-                // Never store backup audio under a neural voice's key.
-                return self
-                    .synthesize(
-                        &LinuxEngine::Espeak {
-                            voice: voice.to_owned(),
-                        },
-                        text,
-                        cancel,
-                    )
-                    .map_err(|other| format!("{error}. Fallback failed: {other}"));
-            }
-            Err(error) => return Err(error),
-        };
+        let audio = self.synthesize(engine, text, cancel)?;
         if let Some(dest) = dest {
-            let _ = self.cache.store_wav_pcm(&dest, audio.rate, &audio.pcm);
+            self.runtime.store(&self.cache, dest, &audio);
         }
         Ok(audio)
     }
@@ -1024,51 +1040,87 @@ impl Speech {
         forced: Option<Language>,
         cancel: &AtomicBool,
     ) -> Result<(), String> {
-        let device = self.target()?;
-        let language = forced.unwrap_or_else(|| self.detect_language(text));
-        let mut remaining = text.trim();
-        while !remaining.is_empty() {
-            if cancel.load(Ordering::Relaxed) {
-                return Err("Speech cancelled".into());
-            }
-            let (part, rest) = speech_chunk(remaining);
-            self.render(language, part, cancel)?.play(&device, cancel)?;
-            remaining = rest.trim_start();
+        if cancel.load(Ordering::Relaxed) {
+            return Err("Speech cancelled".into());
         }
-        Ok(())
+        let device = self.runtime.route(|| self.target())?;
+        let parts = segments(text, forced.unwrap_or(self.language));
+        let (tx, rx) = mpsc::sync_channel::<Audio>(0);
+        // The producer prepares only one chunk ahead. Dropping the receiver
+        // wakes a blocked sender on cancellation or device loss.
+        thread::scope(|scope| {
+            let producer = thread::Builder::new()
+                .name("mikra-render".into())
+                .spawn_scoped(scope, move || -> Result<(), String> {
+                    let mut engines = Vec::<(Language, LinuxEngine)>::new();
+                    for (language, part) in parts {
+                        if cancel.load(Ordering::Relaxed) {
+                            return Err("Speech cancelled".into());
+                        }
+                        let fresh = !engines.iter().any(|(l, _)| *l == language);
+                        if fresh {
+                            engines.push((language, self.engine(language)?));
+                        }
+                        let engine =
+                            &mut engines.iter_mut().find(|(l, _)| *l == language).unwrap().1;
+                        let audio = match self.render(engine, language, part, cancel) {
+                            Ok(audio) => audio,
+                            Err(err)
+                                if fresh
+                                    && self.requested_voice(language).is_empty()
+                                    && !matches!(engine, LinuxEngine::Espeak { .. })
+                                    && !cancel.load(Ordering::Relaxed) =>
+                            {
+                                eprintln!("Mikra: {err}. Using eSpeak NG for this utterance.");
+                                let voice = if language == Language::En {
+                                    "en-us"
+                                } else {
+                                    language.code()
+                                };
+                                *engine = LinuxEngine::Espeak {
+                                    voice: voice.to_owned(),
+                                };
+                                self.render(engine, language, part, cancel)
+                                    .map_err(|other| format!("{err}. Fallback failed: {other}"))?
+                            }
+                            Err(err) => return Err(err),
+                        };
+                        if tx.send(audio).is_err() {
+                            break;
+                        }
+                    }
+                    Ok(())
+                })
+                .map_err(|e| e.to_string())?;
+            let mut output = output::Output::new(device);
+            let result = rx
+                .into_iter()
+                .try_for_each(|audio| output.push(&audio, cancel));
+            let rendered = producer.join().map_err(|_| "Speech renderer failed.")?;
+            result?;
+            rendered?;
+            output.finish(cancel)
+        })
     }
 
     fn play_typing_cue(&self, count: usize, cancel: &AtomicBool) -> Result<(), String> {
-        let device = self.target()?;
-        Audio {
-            rate: TYPING_CUE_RATE,
-            pcm: typing_cue_pcm().repeat(count),
-        }
-        .play(&device, cancel)
+        let mut output = output::Output::new(self.runtime.route(|| self.target())?);
+        output.push(
+            &Audio {
+                rate: TYPING_CUE_RATE,
+                pcm: typing_cue_pcm().repeat(count).into(),
+            },
+            cancel,
+        )?;
+        output.finish(cancel)
     }
 }
 
-// Bound cold synthesis memory and time to first audio on long pastes.
 #[cfg(target_os = "linux")]
-fn speech_chunk(text: &str) -> (&str, &str) {
-    let Some((end, _)) = text.char_indices().nth(320) else {
-        return (text, "");
-    };
-    let prefix = &text[..end];
-    let split = prefix
-        .rmatch_indices(['.', '!', '?', '…', '\n'])
-        .find(|(i, c)| *i >= end / 3 && text[i + c.len()..].starts_with(char::is_whitespace))
-        .map(|(i, c)| i + c.len())
-        .or_else(|| prefix.rfind(char::is_whitespace))
-        .filter(|&i| i > 0)
-        .unwrap_or(end);
-    text.split_at(split)
-}
-
-#[cfg(target_os = "linux")]
+#[derive(Clone)]
 struct Audio {
     rate: u32,
-    pcm: Vec<u8>,
+    pcm: Arc<[u8]>,
 }
 
 #[cfg(target_os = "linux")]
@@ -1081,7 +1133,10 @@ impl Audio {
         {
             return Err(format!("{label} returned silent or incomplete audio."));
         }
-        Ok(Self { rate, pcm })
+        Ok(Self {
+            rate,
+            pcm: pcm.into(),
+        })
     }
 
     fn wav(mut bytes: Vec<u8>, label: &str, cached: bool) -> Result<Self, String> {
@@ -1094,43 +1149,6 @@ impl Audio {
         }
         bytes.drain(..44);
         Self::checked(rate, bytes, label)
-    }
-
-    fn play(mut self, device: &str, cancel: &AtomicBool) -> Result<(), String> {
-        let rate = self.rate.to_string();
-        let duration = self.pcm.len() as u64 / (2 * u64::from(self.rate));
-        // Let PipeWire negotiate the route before the first consonant, and drain the tail.
-        let lead = self.rate as usize * 60 / 1000 * 2;
-        let size = self.pcm.len();
-        self.pcm
-            .resize(lead + size + self.rate as usize * 120 / 1000 * 2, 0);
-        self.pcm.copy_within(..size, lead);
-        self.pcm[..lead].fill(0);
-        let mut player = Command::new("pw-play");
-        player.args([
-            "--raw",
-            "--rate",
-            &rate,
-            "--channels",
-            "1",
-            "--format",
-            "s16",
-            "--latency",
-            "50ms",
-            "--target",
-            device,
-            "--properties",
-            "{ node.dont-fallback = true node.dont-reconnect = true node.dont-move = true }",
-            "-",
-        ]);
-        run(
-            &mut player,
-            "pw-play",
-            &self.pcm,
-            Duration::from_secs(duration + 8),
-            cancel,
-        )
-        .map(|_| ())
     }
 }
 
@@ -1240,16 +1258,6 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn splits_long_multilingual_input_without_losing_text() {
-        let text = "Привет! שלום. ".repeat(100);
-        let (first, rest) = speech_chunk(&text);
-        assert!(first.ends_with('.') || first.ends_with('!'));
-        assert_eq!(format!("{first}{rest}"), text);
-        assert_eq!(speech_chunk(&"я".repeat(900)).0.chars().count(), 320);
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
     fn piper_replacement_invalidates_cached_speech() {
         let dir = std::env::temp_dir().join(format!("mikra-model-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
@@ -1269,6 +1277,21 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires PipeWire or an isolated playback fixture"]
+    fn continuous_speech() {
+        let paths = Paths::resolve().unwrap();
+        let config = Config::load(&paths).unwrap();
+        let speech = Speech::new(&config, &paths);
+        let text="Добрый день! Проверяю звук и произношение нескольких слов. Слушаю второе предложение. Это третья фраза.";
+        let cancel = AtomicBool::new(false);
+        speech.play(text, Some(Language::Ru), &cancel).unwrap();
+        speech
+            .play("Привет, Mikra! Hello again.", None, &cancel)
+            .unwrap();
+    }
+
     #[test]
     fn detects_mikra_loopback_link_only_from_mikra_sink() {
         let valid = concat!(
@@ -1286,15 +1309,6 @@ mod tests {
         );
         assert!(!mikra_loopback_linked(hijacked));
         assert!(!mikra_loopback_linked(""));
-    }
-
-    #[test]
-    fn detects_russian_english_and_hebrew_scripts_in_auto_mode() {
-        assert_eq!(detect_auto_language("Добрый день!"), Language::Ru);
-        assert_eq!(detect_auto_language("Hello there!"), Language::En);
-        assert_eq!(detect_auto_language("שלום, מה נשמע?"), Language::He);
-        assert_eq!(detect_auto_language("שלום OK"), Language::He);
-        assert_eq!(detect_auto_language("12345"), Language::En);
     }
 
     #[cfg(target_os = "macos")]

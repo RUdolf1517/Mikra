@@ -153,7 +153,12 @@ impl App {
             self.updates =
                 updates::Checker::new(self.paths.config.clone(), next.update_interval_hours);
         }
+        let reroute = self.monitor_status.active() && next.device != self.config.device;
         self.config = next;
+        if reroute {
+            self.monitor.stop();
+            self.monitor_status = self.monitor.start(&self.config);
+        }
         if !self.config.typing_sound {
             self.cancel_typing_clicks();
         }
