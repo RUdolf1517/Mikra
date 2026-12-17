@@ -124,6 +124,7 @@ jobs:
           capture_audio mikra_microphone output-test "$RUNNER_TEMP/mikra-cold.wav"
           capture_audio mikra_microphone output-test "$RUNNER_TEMP/mikra-cached.wav"
           capture_audio mikra_microphone speech::tests::virtual_microphone "$RUNNER_TEMP/mikra-test.wav"
+          capture_audio mikra_microphone speech::tests::continuous_speech "$RUNNER_TEMP/mikra-continuous.wav" 15000
           capture_audio mikra_microphone speech::tests::typing_cue_virtual_microphone "$RUNNER_TEMP/mikra-typing.wav" 800
           test "$(pactl get-default-sink)" = mikra_monitor_test
           capture_audio mikra_monitor_test.monitor monitor::tests::monitor_real_pipeline "$RUNNER_TEMP/mikra-monitor.wav"

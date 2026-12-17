@@ -119,7 +119,12 @@ unsafe fn synthesizer(identifier: Str, rate: f32) -> Option<Owned> {
     Some(synth)
 }
 unsafe fn wait(synth: Id, device: Option<u32>, cancel: &AtomicBool) -> i32 {
+    let started = Instant::now();
     while msg!(synth, c"isSpeaking", bool) {
+        if started.elapsed() >= Duration::from_secs(120) {
+            msg!(synth, c"stopSpeaking", ());
+            return 5;
+        }
         let cancelled = cancel.load(Ordering::Relaxed);
         if cancelled || device.is_some_and(|d| !available(d)) {
             msg!(synth, c"stopSpeaking", ());

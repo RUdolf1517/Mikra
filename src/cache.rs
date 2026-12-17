@@ -20,14 +20,21 @@ pub const MAX_ENTRY_BYTES: usize = 4 * 1024 * 1024;
 pub struct Cache {
     dir: PathBuf,
     max_bytes: u64,
+    usage: std::sync::Arc<std::sync::Mutex<Option<(SystemTime, u64)>>>,
 }
 
 impl Cache {
     pub fn new(dir: PathBuf, limit_mb: u32) -> Self {
         Self {
             dir,
+            usage: Default::default(),
             max_bytes: u64::from(limit_mb) * 1024 * 1024,
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn fits(&self, size: usize) -> bool {
+        size as u64 <= self.max_bytes
     }
 
     pub fn enabled(&self) -> bool {
@@ -66,11 +73,30 @@ impl Cache {
     }
 
     pub fn staged_path(&self, destination: &Path) -> Result<PathBuf, String> {
-        if let Some(parent) = destination.parent() {
-            fs::create_dir_all(parent).map_err(|error| format!("{}: {error}", parent.display()))?;
+        let pending = self.dir.join(".pending");
+        fs::create_dir_all(&pending).map_err(|e| e.to_string())?;
+        if !fs::symlink_metadata(&pending).is_ok_and(|m| m.is_dir()) {
+            return Err("Invalid cache staging directory".into());
         }
         let seq = STAGING_ID.fetch_add(1, Ordering::Relaxed);
-        Ok(destination.with_extension(format!("part.{}.{seq}", std::process::id())))
+        Ok(pending
+            .join(destination.file_name().unwrap())
+            .with_extension(format!("part.{}.{seq}", std::process::id())))
+    }
+
+    // Work on a private staging path until commit. Keep the directory timestamp
+    // stable during synthesis, so writes from other processes invalidate usage.
+    fn lock(&self) -> Result<fs::File, String> {
+        use std::os::fd::AsRawFd;
+        extern "C" {
+            fn flock(fd: i32, operation: i32) -> i32;
+        }
+        let file = fs::File::open(&self.dir).map_err(|e| e.to_string())?;
+        // SAFETY: fd stays open for the duration of LOCK_EX and is unlocked on close.
+        if unsafe { flock(file.as_raw_fd(), 2) } != 0 {
+            return Err(std::io::Error::last_os_error().to_string());
+        }
+        Ok(file)
     }
 
     pub fn finalize_staged(&self, staged: &Path, destination: &Path) -> Result<(), String> {
@@ -89,11 +115,27 @@ impl Cache {
             let _ = fs::remove_file(staged);
             return Ok(());
         }
+        let guard = self.lock().inspect_err(|_| {
+            let _ = fs::remove_file(staged);
+        })?;
+        let modified = || guard.metadata().and_then(|m| m.modified()).ok();
+        let mut usage = self.usage.lock().unwrap();
+        let old = fs::symlink_metadata(destination)
+            .ok()
+            .filter(|m| m.is_file())
+            .map_or(0, |m| m.len());
+        let next = usage
+            .filter(|(stamp, _)| Some(*stamp) == modified())
+            .map(|(_, size)| size.saturating_sub(old).saturating_add(len));
         fs::rename(staged, destination).map_err(|error| {
             let _ = fs::remove_file(staged);
             format!("{}: {error}", destination.display())
         })?;
-        self.evict();
+        let total = match next {
+            Some(size) if size <= self.max_bytes => Some(size),
+            _ => self.evict(destination),
+        };
+        *usage = modified().zip(total);
         Ok(())
     }
 
@@ -126,13 +168,8 @@ impl Cache {
         self.finalize_staged(&staged, destination)
     }
 
-    pub fn evict(&self) {
-        if !self.enabled() {
-            return;
-        }
-        let Ok(read_dir) = fs::read_dir(&self.dir) else {
-            return;
-        };
+    fn evict(&self, newest: &Path) -> Option<u64> {
+        let read_dir = fs::read_dir(&self.dir).ok()?;
         let mut entries = Vec::new();
         let mut total = 0u64;
         for entry in read_dir.flatten() {
@@ -152,17 +189,23 @@ impl Cache {
             entries.push((modified, path, size));
         }
         if total <= self.max_bytes {
-            return;
+            return Some(total);
         }
         entries.sort_by(|left, right| left.0.cmp(&right.0).then_with(|| left.1.cmp(&right.1)));
+        // Leave some room so a full cache does not require a scan per utterance.
+        let goal = self.max_bytes - self.max_bytes / 10;
         for (_, path, size) in entries {
-            if total <= self.max_bytes {
+            if path == newest {
+                continue;
+            }
+            if total <= goal {
                 break;
             }
             if fs::remove_file(&path).is_ok() {
                 total = total.saturating_sub(size);
             }
         }
+        Some(total)
     }
 
     pub fn stats(&self) -> Result<(usize, u64), String> {
@@ -189,6 +232,21 @@ impl Cache {
     }
 
     pub fn clear(&self) -> Result<(usize, u64), String> {
+        if !self.dir.try_exists().map_err(|e| e.to_string())? {
+            return Ok((0, 0));
+        }
+        let _guard = self.lock()?;
+        *self.usage.lock().unwrap() = None;
+        let pending = self.dir.join(".pending");
+        if fs::symlink_metadata(&pending).is_ok_and(|m| m.is_dir()) {
+            if let Ok(files) = fs::read_dir(pending) {
+                for file in files.flatten() {
+                    if is_staged_audio(&file.path()) {
+                        let _ = fs::remove_file(file.path());
+                    }
+                }
+            }
+        }
         let read_dir = match fs::read_dir(&self.dir) {
             Ok(read_dir) => read_dir,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok((0, 0)),
@@ -453,6 +511,7 @@ mod tests {
         let cache = Cache {
             dir: dir.clone(),
             max_bytes: 2500,
+            usage: Default::default(),
         };
         let first = cache.entry_path("test", "en", "175", false, "first");
         let second = cache.entry_path("test", "en", "175", false, "second");
