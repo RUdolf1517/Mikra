@@ -2,14 +2,8 @@ name: Release
 
 on:
   push:
-    tags:
-      - 'v*'
-  workflow_dispatch:
-    inputs:
-      tag:
-        description: 'Release tag (e.g. v0.4.0)'
-        required: true
-        type: string
+    branches: [codex/publish-v061]
+    paths: ['.github/workflows/release.yml']
 
 permissions:
   contents: write
@@ -20,15 +14,15 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: ${{ inputs.tag || github.ref }}
+          ref: a54426d1368a48aea68286309228b02c36bb1dbd
       - name: Ensure GitHub release exists
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ inputs.tag || github.ref_name }}
+          TAG: v0.6.1
         run: |
           VERSION="${TAG#v}"
           gh release view "v${VERSION}" >/dev/null 2>&1 ||
-            gh release create "v${VERSION}" --title "Mikra v${VERSION}" --generate-notes
+            gh release create "v${VERSION}" --draft --target a54426d1368a48aea68286309228b02c36bb1dbd --title "Mikra v${VERSION}" --generate-notes --notes "Faster speech with reusable Piper voices, smoother multilingual playback, recovery from damaged cached audio, and improved installers. Run \`mikra check --audio\` outside calls to test the output. On Fedora the test verifies the signal on Mikra Microphone."
 
   macos:
     needs: release
@@ -36,13 +30,13 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: ${{ inputs.tag || github.ref }}
+          ref: a54426d1368a48aea68286309228b02c36bb1dbd
       - name: Build
         run: cargo build --locked --release
       - name: Stage and upload
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ inputs.tag || github.ref_name }}
+          TAG: v0.6.1
         run: |
           VERSION="${TAG#v}"
           ARCHIVE="mikra-v${VERSION}-macos-arm64"
@@ -63,10 +57,10 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: ${{ inputs.tag || github.ref }}
+          ref: a54426d1368a48aea68286309228b02c36bb1dbd
       - name: Build in a Fedora 44 x86_64 VM
         env:
-          TAG: ${{ inputs.tag || github.ref_name }}
+          TAG: v0.6.1
         run: |
           set -euo pipefail
           VERSION="${TAG#v}"
@@ -195,7 +189,7 @@ jobs:
       - name: Stage and upload
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ inputs.tag || github.ref_name }}
+          TAG: v0.6.1
         run: |
           VERSION="${TAG#v}"
           ARCHIVE="mikra-v${VERSION}-fedora-44-x86_64"
@@ -221,25 +215,32 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: ${{ inputs.tag || github.ref }}
+          ref: a54426d1368a48aea68286309228b02c36bb1dbd
           persist-credentials: false
       - name: Generate and upload SHA256SUMS
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
-          TAG: ${{ inputs.tag || github.ref_name }}
+          TAG: v0.6.1
         run: |
           VERSION="${TAG#v}"
           mkdir -p dist
           gh release download "v${VERSION}" -p "*.tar.gz" --dir dist
-          (cd dist && sha256sum *.tar.gz > SHA256SUMS)
+          cd dist
+          test -s mikra-v0.6.1-macos-arm64.tar.gz
+          test -s mikra-v0.6.1-fedora-44-x86_64.tar.gz
+          test -s rhvoice-fedora-44-x86_64.tar.gz
+          for archive in *.tar.gz; do tar -tzf "$archive" >/dev/null; done
+          sha256sum *.tar.gz > SHA256SUMS
+          cd ..
           cat dist/SHA256SUMS | tee -a "$GITHUB_STEP_SUMMARY"
           gh release upload "v${VERSION}" dist/SHA256SUMS --clobber
+          gh release edit "$TAG" --draft=false --latest
 
       - name: Update the Homebrew tap when a token is configured
         env:
           GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
-          TAG: ${{ inputs.tag || github.ref_name }}
+          TAG: v0.6.1
         run: |
           if [[ -z "$GH_TOKEN" ]]; then
             echo "No HOMEBREW_TAP_TOKEN configured. Skipping tap update."
