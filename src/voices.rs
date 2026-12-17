@@ -227,7 +227,7 @@ fn list() -> Result<(), String> {
 pub fn find_piper_binary(user_data: Option<&Path>) -> Option<PathBuf> {
     if let Some(dir) = user_data {
         let bundled = dir.join("piper/piper");
-        if bundled.is_file() {
+        if is_executable(&bundled) {
             return Some(bundled);
         }
     }
@@ -235,13 +235,16 @@ pub fn find_piper_binary(user_data: Option<&Path>) -> Option<PathBuf> {
 }
 
 #[cfg(target_os = "linux")]
-fn executable(name: &str) -> Option<PathBuf> {
+fn is_executable(path: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
+    fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+
+#[cfg(target_os = "linux")]
+fn executable(name: &str) -> Option<PathBuf> {
     std::env::split_paths(&std::env::var_os("PATH")?)
         .map(|dir| dir.join(name))
-        .find(|path| {
-            fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-        })
+        .find(|path| is_executable(path))
 }
 
 #[cfg(target_os = "linux")]
@@ -261,7 +264,7 @@ fn model_ready(model: &Path) -> bool {
     model.is_file()
         && json.is_file()
         && fs::metadata(model).is_ok_and(|meta| meta.len() > 1024)
-        && fs::metadata(&json).is_ok_and(|meta| meta.len() > 16)
+        && model_sample_rate(model).is_ok()
 }
 
 #[cfg(target_os = "linux")]
@@ -633,8 +636,17 @@ fn extract_github_archive(url: &str, destination: &Path) -> Result<(), String> {
 
 #[cfg(target_os = "linux")]
 fn ensure_piper_engine(user_data: &Path) -> Result<(), String> {
-    if find_piper_binary(Some(user_data)).is_some() {
-        return Ok(());
+    let dest = user_data.join("piper");
+    if let Some(binary) = find_piper_binary(Some(user_data)) {
+        if crate::speech::piper_works(&binary) {
+            return Ok(());
+        }
+    }
+    if dest.is_symlink() || (dest.exists() && !dest.is_dir()) {
+        return Err(format!(
+            "Cannot replace {}. Repair the Piper path manually.",
+            dest.display()
+        ));
     }
     let archive = match std::env::consts::ARCH {
         "x86_64" => "piper_linux_x86_64.tar.gz",
@@ -647,26 +659,41 @@ fn ensure_piper_engine(user_data: &Path) -> Result<(), String> {
     };
     let url = format!("https://github.com/rhasspy/piper/releases/download/2023.11.14-2/{archive}");
     fs::create_dir_all(user_data).map_err(|error| format!("{}: {error}", user_data.display()))?;
-    let tarball = user_data.join(format!("piper-{}.tar.gz", std::process::id()));
-    println!("Downloading Piper neural speech engine (~26 MB)...");
-    download_to(&url, &tarball)?;
-
-    let extract = Command::new("tar")
-        .arg("-xzf")
-        .arg(&tarball)
-        .arg("-C")
-        .arg(user_data)
-        .status();
-    let _ = fs::remove_file(&tarball);
-    match extract {
-        Ok(status) if status.success() && user_data.join("piper/piper").is_file() => {
-            let dir = user_data.join("piper");
-            println!("Piper engine installed in {}", dir.display());
-            Ok(())
+    let stage = user_data.join(format!(".piper-install-{}", std::process::id()));
+    fs::create_dir(&stage).map_err(|e| format!("{}: {e}", stage.display()))?;
+    let result = (|| -> Result<(), String> {
+        let candidate = stage.join("engine");
+        println!("Downloading Piper neural speech engine (~26 MB)...");
+        extract_github_archive(&url, &candidate)?;
+        if !crate::speech::piper_works(&candidate.join("piper")) {
+            return Err("Downloaded Piper failed its startup check.".into());
         }
-        Ok(status) => Err(format!("Extracting Piper archive failed ({status}).")),
-        Err(error) => Err(format!("Could not run tar: {error}")),
-    }
+
+        // Keep the entire old engine (including any local additions) outside
+        // staging. Never overwrite an earlier recovery copy.
+        let backup = user_data.join(format!("piper-backup-{}", std::process::id()));
+        let replacing = dest.try_exists().map_err(|e| e.to_string())?;
+        if replacing {
+            fs::create_dir(&backup).map_err(|e| format!("{}: {e}", backup.display()))?;
+            fs::rename(&dest, backup.join("piper")).map_err(|e| e.to_string())?;
+        }
+        if let Err(e) = fs::rename(&candidate, &dest) {
+            if replacing {
+                fs::rename(backup.join("piper"), &dest).map_err(|err| {
+                    format!("{e}. Restore Piper from {}: {err}", backup.display())
+                })?;
+                let _ = fs::remove_dir(&backup);
+            }
+            return Err(e.to_string());
+        }
+        if replacing {
+            println!("Previous Piper saved in {}", backup.display());
+        }
+        println!("Piper engine installed in {}", dest.display());
+        Ok(())
+    })();
+    let _ = fs::remove_dir_all(&stage);
+    result
 }
 
 #[cfg(target_os = "linux")]
@@ -712,10 +739,15 @@ fn ensure_rhvoice_engine(user_data: &Path) -> Result<(), String> {
 }
 
 #[cfg(target_os = "linux")]
-fn install_piper_voice(voices_dir: &Path, voice: &PiperVoice) -> Result<(), String> {
+fn install_piper_voice(
+    voices_dir: &Path,
+    voice: &PiperVoice,
+    binary: &Path,
+    force: bool,
+) -> Result<(), String> {
     let onnx = voices_dir.join(format!("{}.onnx", voice.id));
     let json = voices_dir.join(format!("{}.onnx.json", voice.id));
-    if model_ready(&onnx) {
+    if !force && model_ready(&onnx) && crate::speech::check_model(binary, &onnx).is_ok() {
         println!("{} ({}): already installed", voice.alias, voice.id);
         return Ok(());
     }
@@ -727,8 +759,40 @@ fn install_piper_voice(voices_dir: &Path, voice: &PiperVoice) -> Result<(), Stri
         "Downloading neural voice {} ({}, ~60 MB)...",
         voice.alias, voice.id
     );
-    download_to(&format!("{base}.onnx.json"), &json)?;
-    download_to(&format!("{base}.onnx"), &onnx)?;
+    fs::create_dir_all(voices_dir).map_err(|e| e.to_string())?;
+    let stage = voices_dir.join(format!(".{}-{}", voice.id, std::process::id()));
+    fs::create_dir(&stage).map_err(|e| format!("{}: {e}", stage.display()))?;
+    let result = (|| -> Result<(), String> {
+        let model = stage.join("voice.onnx");
+        let config = stage.join("voice.onnx.json");
+        download_to(&format!("{base}.onnx.json"), &config)?;
+        model_sample_rate(&model)?;
+        download_to(&format!("{base}.onnx"), &model)?;
+        if !model_ready(&model) {
+            return Err("Incomplete Piper download.".into());
+        }
+        crate::speech::check_model(binary, &model)?;
+        let backup = stage.join("previous.json");
+        let had_config = json.try_exists().map_err(|e| e.to_string())?;
+        if had_config {
+            fs::hard_link(&json, &backup).map_err(|e| e.to_string())?;
+        }
+        fs::rename(config, &json).map_err(|e| e.to_string())?;
+        if let Err(e) = fs::rename(model, &onnx) {
+            let rollback = if had_config {
+                fs::rename(&backup, &json)
+            } else {
+                fs::remove_file(&json)
+            };
+            rollback.map_err(|err| format!("{e}. Cannot restore {}: {err}", json.display()))?;
+            return Err(e.to_string());
+        }
+        Ok(())
+    })();
+    if result.is_ok() || !stage.join("previous.json").exists() {
+        let _ = fs::remove_dir_all(&stage);
+    }
+    result?;
     println!("{} ({}): installed", voice.alias, voice.id);
     Ok(())
 }
@@ -779,6 +843,8 @@ enum InstallTarget {
 #[cfg(target_os = "linux")]
 fn install(names: &[&str]) -> Result<(), String> {
     let user_data = Paths::user_data().ok_or("HOME is unset")?;
+    let force = names.first() == Some(&"--force");
+    let names = names.strip_prefix(&["--force"]).unwrap_or(names);
     let mut expanded: Vec<&str> = Vec::new();
     if names.is_empty() {
         expanded.extend(["dmitri", "ryan"]);
@@ -804,6 +870,9 @@ fn install(names: &[&str]) -> Result<(), String> {
             .iter()
             .find(|voice| voice.alias.eq_ignore_ascii_case(name))
         {
+            if force {
+                return Err("--force is supported for Piper voices only.".into());
+            }
             plan.push(InstallTarget::Rhvoice(voice));
         } else {
             let known: Vec<&str> = PIPER_VOICES
@@ -835,7 +904,12 @@ fn install(names: &[&str]) -> Result<(), String> {
     let mut installed_rhvoice = false;
     for target in plan {
         match target {
-            InstallTarget::Piper(voice) => install_piper_voice(&voices_dir, voice)?,
+            InstallTarget::Piper(voice) => install_piper_voice(
+                &voices_dir,
+                voice,
+                &find_piper_binary(Some(&user_data)).ok_or("Missing Piper engine")?,
+                force,
+            )?,
             InstallTarget::Rhvoice(voice) => {
                 install_rhvoice_voice(&user_data, voice)?;
                 installed_rhvoice = true;

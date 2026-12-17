@@ -20,6 +20,7 @@ fi
 while [[ $1 != --output ]]; do shift; done
 cp "$releases/${url##*/}" "$2"
 MOCK
+# shellcheck disable=SC2016
 printf '#!/bin/sh\necho "$@" >> "$HOME/systemctl.log"\n' >"$root/tools/systemctl"
 chmod +x "$root/tools/"*
 pkg=mikra-v0.6.0-fedora-44-x86_64
@@ -27,12 +28,14 @@ mkdir -p "$releases/$pkg"/{packaging,data}
 cp packaging/*.conf "$releases/$pkg/packaging/"
 cp data/{en,ru,phrases}.txt "$releases/$pkg/data/"
 echo newword >>"$releases/$pkg/data/en.txt"
+# shellcheck disable=SC2016
 printf '#!/bin/sh\necho mikra 0.6.0\n' >"$releases/$pkg/mikra"
 chmod +x "$releases/$pkg/mikra"
 (cd "$releases"; tar czf "$pkg.tar.gz" "$pkg"; sha256sum "$pkg.tar.gz" >SHA256SUMS)
 bin=$HOME/.local/bin
 mkdir -p "$bin" "$XDG_CONFIG_HOME/mikra"
 echo custom >"$XDG_CONFIG_HOME/mikra/config.conf"
+# shellcheck disable=SC2016
 printf '#!/bin/sh\necho mikra 0.5.0\n' >"$bin/mikra"
 chmod +x "$bin/mikra"
 data=$XDG_DATA_HOME/mikra
@@ -79,6 +82,7 @@ cmp data/ru.txt "$XDG_DATA_HOME/mikra/ru.txt"
 cmp "$releases/$pkg/data/en.txt" "$data/en.txt"
 grep -qx local "$data/phrases.txt"
 echo customword >>"$data/ru.txt"
+# shellcheck disable=SC2016
 printf '#!/bin/sh\necho mikra 0.5.0\n' >"$bin/mikra"
 bash "$root/update"
 grep -qx customword "$data/ru.txt"
@@ -95,6 +99,7 @@ if bash packaging/fedora-auto-update.sh enable extra; then exit 1; fi
 # A read-only check must not need assets, a writable state directory or a lock.
 export XDG_STATE_HOME="$root/read only"
 bash "$root/update" --check | grep -q 'up to date'
+# shellcheck disable=SC2016
 printf '#!/bin/sh\necho mikra 0.5.0\n' >"$bin/mikra"
 bash "$root/update" --check | grep -q '0.6.0 (available)'
 [[ ! -e "$XDG_STATE_HOME" ]]
@@ -109,3 +114,70 @@ ln -s original "$bin/mikra"
 if bash "$root/update" >"$root/log" 2>&1; then exit 1; fi
 grep -q 'symlink' "$root/log"
 [[ -L "$bin/mikra" ]]
+
+# Bootstrap from a single downloaded file with an empty user profile.
+export HOME="$root/new home" XDG_CONFIG_HOME="$root/new config" XDG_DATA_HOME="$root/new data"
+export XDG_STATE_HOME="$root/new state"
+mkdir -p "$HOME"
+# shellcheck disable=SC2016
+printf '#!/bin/sh\necho "$@" >> "$HOME/dnf.log"\n' >"$root/tools/dnf"
+# shellcheck disable=SC2016
+printf '#!/bin/sh\n[ "$1" = dnf ] || exit 1\nexec "$@"\n' >"$root/tools/sudo"
+chmod +x "$root/tools/"{sudo,dnf}
+cat >"$releases/$pkg/mikra" <<'MOCK'
+#!/bin/sh
+case "$*" in
+  --version) echo mikra 0.6.0 ;;
+  "voices install") [ -z "$FAIL_VOICE" ] || exit 1; echo voices >>"$HOME/voices.log" ;;
+  *) exit 1 ;;
+esac
+MOCK
+(cd "$releases"; tar czf "$pkg.tar.gz" "$pkg"; sha256sum "$pkg.tar.gz" >SHA256SUMS)
+sed 's/(( EUID != 0 ))/true/' "$root/update" >"$root/bootstrap"
+bash "$root/bootstrap" --setup
+bin=$HOME/.local/bin
+grep -q 'install -y .*pipewire-utils' "$HOME/dnf.log"
+grep -qx voices "$HOME/voices.log"
+grep -qx -- '--user enable --now mikra-update.timer' "$HOME/systemctl.log"
+if grep -q restart "$HOME/systemctl.log"; then exit 1; fi
+test -x "$bin/mikra-fedora-update"
+"$bin/mikra-fedora-update" --auto status
+"$bin/mikra-fedora-auto-update" disable
+# User services and voice downloads should fail independently.
+(
+  other_home="$root/no manager"
+  mkdir -p "$other_home"
+  cp "$root/tools/systemctl" "$root/systemctl.good"
+  printf '#!/bin/sh\nexit 1\n' >"$root/tools/systemctl"
+  if HOME="$other_home" bash "$root/bootstrap" --setup >"$root/log" 2>&1; then exit 1; fi
+  grep -q 'Timer not enabled' "$root/log"
+  grep -qx voices "$other_home/voices.log"
+  cp "$root/systemctl.good" "$root/tools/systemctl"
+  if FAIL_VOICE=1 HOME="$other_home" bash "$root/bootstrap" --setup >"$root/log" 2>&1; then exit 1; fi
+  grep -q 'Voice setup failed' "$root/log"
+  grep -qx -- '--user enable --now mikra-update.timer' "$other_home/systemctl.log"
+)
+dict=$XDG_DATA_HOME/mikra/en.txt
+mv "$dict" "$root/local-en"
+ln -s "$root/missing" "$dict"
+if "$bin/mikra-fedora-update" --repair >"$root/log" 2>&1; then exit 1; fi
+grep -Fq "Broken link: $dict" "$root/log"
+[[ -L $dict && ! -e $root/missing ]]
+ln -sfn "$root/local-en" "$dict"
+"$bin/mikra-fedora-update" --repair
+[[ -L $dict && -r $dict ]]
+rm "$XDG_DATA_HOME/mikra/en.txt"
+echo local >"$XDG_DATA_HOME/mikra/phrases.txt"
+"$bin/mikra-fedora-update" --repair
+cmp "$releases/$pkg/data/en.txt" "$XDG_DATA_HOME/mikra/en.txt"
+grep -qx local "$XDG_DATA_HOME/mikra/phrases.txt"
+# shellcheck disable=SC2016
+printf '#!/bin/sh\nexit 1\n' >"$bin/mikra"
+if "$bin/mikra-fedora-update"; then exit 1; fi
+"$bin/mikra-fedora-update" --repair
+[[ $("$bin/mikra" --version) == 'mikra 0.6.0' ]]
+# shellcheck disable=SC2016
+printf '#!/bin/sh\necho mikra 9.0.0\n' >"$bin/mikra"
+"$bin/mikra-fedora-update" --repair
+[[ $("$bin/mikra" --version) == 'mikra 9.0.0' ]]
+[[ $(wc -l <"$HOME/dnf.log") == 1 && $(wc -l <"$HOME/voices.log") == 1 ]]

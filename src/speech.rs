@@ -185,21 +185,18 @@ impl Speech {
         let mut errors = Vec::new();
         for &language in languages {
             println!("Sending {} speech to {}…", language.code(), self.device);
-            let play = || {
-                self.play(
-                    sample_text(language),
-                    Some(language),
-                    &AtomicBool::new(false),
-                )
-            };
+            let text = sample_text(language);
+            let cancel = AtomicBool::new(false);
             #[cfg(target_os = "linux")]
             let result = if self.device == "mikra_sink" {
-                output::verify(play)
+                output::verify(|reference| {
+                    self.play_inner(text, Some(language), &cancel, Some(reference))
+                })
             } else {
-                play()
+                self.play(text, Some(language), &cancel)
             };
             #[cfg(target_os = "macos")]
-            let result = play();
+            let result = self.play(text, Some(language), &cancel);
             if let Err(error) = result {
                 errors.push(format!("{}: {error}", language.code()));
             }
@@ -760,6 +757,40 @@ impl LinuxEngine {
 }
 
 #[cfg(target_os = "linux")]
+pub(crate) fn piper_works(binary: &Path) -> bool {
+    let mut command = piper_command(binary);
+    command.arg("--version");
+    run(
+        &mut command,
+        "Piper",
+        &[],
+        Duration::from_secs(5),
+        &AtomicBool::new(false),
+    )
+    .is_ok_and(|version| !version.trim_ascii().is_empty())
+}
+
+#[cfg(target_os = "linux")]
+fn piper_audio(wav: Vec<u8>, rate: u32) -> Result<Audio, String> {
+    let audio = Audio::wav(wav, "Piper", false)?;
+    if audio.rate != rate {
+        return Err("Piper sample rate differs from model configuration.".into());
+    }
+    Ok(audio)
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn check_model(binary: &Path, model: &Path) -> Result<(), String> {
+    let rate = voices::model_sample_rate(model)?;
+    let mut command = piper_command(binary);
+    command.args(["-q", "-m"]).arg(model).args(["-f", "-"]);
+    let mut child = process::Process::spawn(&mut command, "Piper", true)?;
+    let deadline = std::time::Instant::now() + process::WAV_TIMEOUT;
+    let wav = child.wav("123.\n", &AtomicBool::new(false), deadline)?;
+    piper_audio(wav, rate).map(|_| ())
+}
+
+#[cfg(target_os = "linux")]
 fn piper_command(binary: &Path) -> Command {
     let mut command = Command::new(binary);
     if let Some(dir) = binary.parent().filter(|dir| !dir.as_os_str().is_empty()) {
@@ -1040,6 +1071,16 @@ impl Speech {
         forced: Option<Language>,
         cancel: &AtomicBool,
     ) -> Result<(), String> {
+        self.play_inner(text, forced, cancel, None)
+    }
+
+    fn play_inner(
+        &self,
+        text: &str,
+        forced: Option<Language>,
+        cancel: &AtomicBool,
+        mut reference: Option<&mut Vec<f32>>,
+    ) -> Result<(), String> {
         if cancel.load(Ordering::Relaxed) {
             return Err("Speech cancelled".into());
         }
@@ -1093,9 +1134,17 @@ impl Speech {
                 })
                 .map_err(|e| e.to_string())?;
             let mut output = output::Output::new(device);
-            let result = rx
-                .into_iter()
-                .try_for_each(|audio| output.push(&audio, cancel));
+            let result = rx.into_iter().try_for_each(|audio| {
+                if let Some(levels) = reference.as_deref_mut() {
+                    output::levels(levels, &audio.pcm, audio.rate);
+                }
+                output.push(&audio, cancel)
+            });
+            if result.is_err() {
+                // The next chunk may already be in synthesis. Interrupt its I/O
+                // before joining, and return the original device error.
+                cancel.store(true, Ordering::Relaxed);
+            }
             let rendered = producer.join().map_err(|_| "Speech renderer failed.")?;
             result?;
             rendered?;

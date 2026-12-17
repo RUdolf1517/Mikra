@@ -230,6 +230,16 @@ impl Paths {
     }
 }
 
+fn default_data(data: &Path, bundled: Option<&Path>, name: &str) -> PathBuf {
+    let path = data.join(name);
+    if matches!(path.try_exists(), Ok(false)) {
+        if let Some(file) = bundled.map(|dir| dir.join(name)).filter(|p| p.is_file()) {
+            return file;
+        }
+    }
+    path
+}
+
 impl Config {
     pub fn trigger_for(&self, input: &str) -> Option<&str> {
         self.triggers.get(input.trim()).map(String::as_str)
@@ -322,6 +332,16 @@ impl Config {
     }
 
     pub fn parse(paths: &Paths, contents: &str) -> Result<Self, String> {
+        // Homebrew installs libexec/mikra next to share/mikra. Resolve
+        // defaults independently, leaving explicit config paths untouched.
+        let bundled = env::current_exe().ok().and_then(|exe| {
+            let dir = exe.parent()?;
+            if dir.file_name()? != "libexec" {
+                return None;
+            }
+            Some(dir.parent()?.join("share/mikra"))
+        });
+        let default_path = |name: &str| default_data(&paths.data, bundled.as_deref(), name);
         let mut config = Self {
             hotkey: Key::parse("Ctrl+Alt+Space").unwrap(),
             keys: [
@@ -343,11 +363,11 @@ impl Config {
             update_interval_hours: 0,
             width: 580,
             suggestions: MIN_SUGGESTIONS,
-            ru: paths.data.join("ru.txt"),
-            en: paths.data.join("en.txt"),
+            ru: default_path("ru.txt"),
+            en: default_path("en.txt"),
             he: None,
             he_required: false,
-            phrases: paths.data.join("phrases.txt"),
+            phrases: default_path("phrases.txt"),
             phrase_entries: Vec::new(),
             dictionary: None,
             voice: String::new(),
@@ -605,6 +625,26 @@ impl Config {
 mod tests {
     use super::*;
 
+    #[test]
+    fn defaults_fall_back_per_file() {
+        let root = env::temp_dir().join(format!("mikra-share-{}", std::process::id()));
+        let user = root.join("user");
+        fs::create_dir_all(&user).unwrap();
+        fs::write(user.join("ru.txt"), "custom").unwrap();
+        for name in ["en.txt", "ru.txt", "phrases.txt"] {
+            fs::write(root.join(name), "stock").unwrap();
+            let found = default_data(&user, Some(&root), name);
+            assert_eq!(
+                found,
+                if name == "ru.txt" {
+                    user.join(name)
+                } else {
+                    root.join(name)
+                }
+            );
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
     #[test]
     fn validates_bindings_and_resolves_relative_paths() {
         let paths = Paths {

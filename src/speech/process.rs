@@ -9,6 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub(super) const WAV_TIMEOUT: Duration = Duration::from_secs(30);
 const LIMIT: usize = 32 * 1024 * 1024;
 const READ: i16 = 1;
 const WRITE: i16 = 4;
@@ -136,8 +137,12 @@ impl Process {
 
     // Piper -f - emits a complete WAV per input line. Consume exactly one
     // frame so that a later request cannot pick up the tail of this one.
-    pub fn wav(&mut self, line: &str, cancel: &AtomicBool) -> Result<Vec<u8>, String> {
-        let until = Instant::now() + Duration::from_secs(30);
+    pub fn wav(
+        &mut self,
+        line: &str,
+        cancel: &AtomicBool,
+        until: Instant,
+    ) -> Result<Vec<u8>, String> {
         self.send(line.as_bytes(), until, cancel)?;
         let mut data = vec![0; 44];
         let mut used = 0;

@@ -29,6 +29,9 @@ jobs:
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
       - run: cargo build --locked --release
+      - name: Test Piper recovery and audio detection offline
+        if: runner.os == 'Linux'
+        run: bash tests/piper-recovery.sh
       - name: Measure release binary
         run: |
           bytes=$(wc -c < target/release/mikra)

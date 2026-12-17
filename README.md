@@ -58,30 +58,28 @@ settings, finish downloading the voices there. Continue to [First call](#first-c
 
 ### Fedora
 
-Install the runtime dependencies once. Run the updater as your normal user.
+On Fedora 44 x86_64, run the following from a desktop session as your
+regular user. The installer uses sudo only for DNF. It installs runtime
+packages, verifies the latest release checksum and version, sets up the
+virtual microphone, downloads the Russian and English Piper voices, and
+enables daily updates with a systemd user timer.
+
+```sh
+curl -qfsSL --proto '=https' --proto-redir '=https' --retry 2 \
+  https://raw.githubusercontent.com/RUdolf1517/Mikra/main/packaging/fedora-update.sh \
+  -o fedora-update.sh && bash fedora-update.sh --setup
+```
+
+From a checkout, run `bash packaging/fedora-update.sh --setup`. Save the
+script as a file so the timer can keep a local copy. To install manually
+without a timer, install dependencies and run the downloaded script as follows.
 
 ```sh
 sudo dnf install gtk4 gtk4-layer-shell espeak-ng pipewire-utils pipewire-pulseaudio pulseaudio-utils wireplumber curl tar gzip util-linux
-```
-
-Download the installer to a new directory and review it before running it.
-If you already have this repository, run `bash packaging/fedora-update.sh --voices`
-from its root instead.
-
-```sh
-mkdir ~/mikra-setup && cd ~/mikra-setup && \
-curl -qfsSL --proto '=https' https://raw.githubusercontent.com/RUdolf1517/Mikra/main/packaging/fedora-update.sh -o fedora-update.sh && less fedora-update.sh
-```
-
-After reviewing the download, run it from that directory.
-
-```sh
 bash fedora-update.sh --voices
 ```
 
-The installer verifies SHA-256 and the binary version, installs to
-`~/.local/bin`, and downloads the default Piper voices. Omit `--voices` to
-start with eSpeak NG. Add the directory to your PATH if needed.
+Omit `--voices` for eSpeak NG only. Add `~/.local/bin` to your PATH if needed.
 
 | Shell | Command |
 | --- | --- |
@@ -113,8 +111,8 @@ configured language without playing it and checks the virtual microphone
 route and mute state. Run `mikra check --audio` outside a live call to send
 a spoken test to the selected device. In automatic mode this sends Russian
 and English separately. Watch the input meter in your calling app to check
-reception. With the default Fedora setup, the test also checks the signal from
-`mikra_microphone` in memory. It never saves the recording. Keep other audio
+reception. With the default Fedora setup, the test also compares the loudness pattern of the test phrase
+with the signal recorded from `mikra_microphone` in memory. It never saves the recording. Keep other audio
 off that source during the test. Custom sinks and macOS require a manual meter
 check. Use F3 in the panel for local monitoring.
 
@@ -139,12 +137,27 @@ versions, rerun the Fedora installer. It keeps edited dictionaries, phrases,
 voices, settings and PipeWire configuration. Each replacement uses a local
 rename. If a replacement fails, the updater rolls back earlier replacements.
 
-From a current checkout, `bash packaging/fedora-update.sh --check` compares
-versions without installing anything. For optional daily updates, run
-`bash packaging/fedora-auto-update.sh enable`. Manage the systemd user timer
-with `~/.local/bin/mikra-fedora-auto-update status` or
-`~/.local/bin/mikra-fedora-auto-update disable`. The timer installs releases
-independently of notification settings. Rerun `enable` to refresh its scripts.
+After `--setup`, manage the installation with the same script. You can also
+use `bash packaging/fedora-update.sh` from a checkout.
+
+```sh
+~/.local/bin/mikra-fedora-update --check         # compare versions only
+~/.local/bin/mikra-fedora-update                 # install a newer version now
+~/.local/bin/mikra-fedora-update --repair        # replace a broken binary and restore missing files
+~/.local/bin/mikra-fedora-update --auto status
+~/.local/bin/mikra-fedora-update --auto disable
+~/.local/bin/mikra-fedora-update --auto enable
+journalctl --user -u mikra-update.service -n 40
+```
+
+Voice installation and timer activation run independently. If one fails,
+`--setup` returns an error and prints the command to retry that step.
+`--repair` preserves working symlinks. If a link is broken, fix its target
+or remove the link and run `--repair` again to restore the stock file.
+
+The timer runs without sudo and skips the voice downloads. It works independently
+of in-app notifications. Run the latest downloaded script with `--auto enable`
+to refresh the timer and its updater. Restart Mikra to use the new binary.
 
 On macOS, `mikra updates install` prints Homebrew instructions. For a direct
 installation repeat the archive steps above. For Homebrew run the following.
@@ -233,9 +246,15 @@ Mikra prefers male voices by default. On macOS, if the preferred voice is missin
 ```sh
 mikra voices                     # list installed and available voices
 mikra voices install             # macOS: Yuri + Daniel; Fedora: Piper + dmitri (ru) + ryan (en)
+mikra voices install --force dmitri  # Fedora: replace a damaged Piper model after a synthesis test
 mikra voices install yuriy bdl   # Fedora: compact synthetic RHVoice voices (Yuriy + Bdl)
 mikra voices install denis       # download a specific voice by name
 ```
+
+On Fedora, `mikra voices install dmitri` also checks that Piper starts.
+If the bundled engine fails this check, Mikra tests the replacement before
+switching and prints the backup path of the old engine. Use `--force` to
+download a fresh copy of the voice model even if it passes the synthesis test.
 
 On macOS the download runs through the system speech daemon in the background (or opens **System Settings → Accessibility → Spoken Content** if automatic download is unavailable). On Fedora, `mikra voices install` downloads standalone speech engines and voice packs into `~/.local/share/mikra/` so speech runs completely offline.
 
